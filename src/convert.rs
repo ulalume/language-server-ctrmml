@@ -122,6 +122,7 @@ pub(crate) fn lsp_document_symbol(symbol: ctrmml_lang_core::DocumentSymbol) -> D
 mod tests {
     use ctrmml_lang_core::completion::InsertSpec;
     use ctrmml_lang_core::document_symbols;
+    use serde_json::json;
 
     use super::*;
 
@@ -185,44 +186,41 @@ mod tests {
         });
         item.command = Some(CoreCommand::TriggerSuggest);
 
-        let mapped = lsp_completion_item(item, true);
-        assert_eq!(mapped.insert_text, None);
-        assert_eq!(mapped.kind, Some(CompletionItemKind::SNIPPET));
-        assert_eq!(mapped.insert_text_format, Some(InsertTextFormat::SNIPPET));
-        assert_eq!(mapped.insert_text_mode, Some(InsertTextMode::AS_IS));
-        assert_eq!(mapped.preselect, Some(true));
+        let without_as_is = json!(lsp_completion_item(item.clone(), false));
+        assert!(without_as_is.get("insertTextMode").is_none());
         assert_eq!(
-            mapped.documentation,
-            Some(Documentation::String("literal *plain* text".to_string()))
+            json!(lsp_completion_item(item, true)),
+            json!({
+                "label": "item",
+                "labelDetails": {"description": "inline detail"},
+                "kind": 15,
+                "detail": "detail",
+                "documentation": "literal *plain* text",
+                "preselect": true,
+                "sortText": "001",
+                "filterText": "filter",
+                "insertTextFormat": 2,
+                "insertTextMode": 1,
+                "textEdit": {
+                    "range": {
+                        "start": {"line": 2, "character": 3},
+                        "end": {"line": 2, "character": 7}
+                    },
+                    "newText": "  ${1:value}"
+                },
+                "additionalTextEdits": [{
+                    "range": {
+                        "start": {"line": 3, "character": 0},
+                        "end": {"line": 4, "character": 0}
+                    },
+                    "newText": ""
+                }],
+                "command": {
+                    "title": "Trigger suggest",
+                    "command": "editor.action.triggerSuggest"
+                }
+            })
         );
-        assert_eq!(
-            mapped.label_details.and_then(|details| details.description),
-            Some("inline detail".to_string())
-        );
-        assert_eq!(
-            mapped.additional_text_edits.expect("additional edit").len(),
-            1
-        );
-        assert_eq!(
-            mapped.command.expect("trigger command").command,
-            "editor.action.triggerSuggest"
-        );
-        let CompletionTextEdit::Edit(edit) = mapped.text_edit.expect("primary edit") else {
-            panic!("expected simple text edit");
-        };
-        assert_eq!(edit.range.start, Position::new(2, 3));
-        assert_eq!(edit.range.end, Position::new(2, 7));
-        assert_eq!(edit.new_text, "  ${1:value}");
-    }
-
-    #[test]
-    fn completion_item_omits_unsupported_as_is_and_plain_format() {
-        let mut item = core_item(CoreItemKind::Text);
-        item.insert.as_is = true;
-        let mapped = lsp_completion_item(item, false);
-        assert_eq!(mapped.insert_text_format, None);
-        assert_eq!(mapped.insert_text_mode, None);
-        assert_eq!(mapped.additional_text_edits, None);
     }
 
     #[test]

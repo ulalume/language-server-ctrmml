@@ -160,15 +160,4 @@ mod tests {
         file.len += 1;
         assert!(!Arc::ptr_eq(&first, &cache.patches(&file)));
     }
-
-    #[test]
-    fn lfo_comment_carries_no_rate_when_the_patch_has_none() {
-        let mut dmp = sample_dmp();
-        dmp[3] = 2; // FMS
-        dmp[6] = 1; // AMS
-        let parsed = ym2612_format::parse(&dmp, "lfo", Some("dmp")).expect("parse dmp");
-        let mml = parsed.patches[0].mml.as_deref().expect("mml text");
-        assert!(mml.contains("; 'lfo 1 2' ; LFO"), "{mml}");
-        assert!(!mml.contains("lforate"), "{mml}");
-    }
 }

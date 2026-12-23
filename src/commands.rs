@@ -268,16 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn patch_formats_stays_out_of_the_command_lists() {
-        assert!(!COMMANDS.iter().any(|(id, _)| *id == CMD_PATCH_FORMATS));
-        for name in ["Visual Studio Code", "Zed"] {
-            assert!(!command_ids(&client(name, json!({})))
-                .iter()
-                .any(|command| command == CMD_PATCH_FORMATS));
-        }
-    }
-
-    #[test]
     fn commands_the_client_registers_are_not_advertised() {
         let vscode = command_ids(&client("Visual Studio Code", json!({})));
         assert!(!vscode.iter().any(|command| command == CMD_PREVIEW_PATCH));
@@ -285,7 +275,9 @@ mod tests {
 
         let other = command_ids(&client("Zed", json!({})));
         assert!(other.iter().any(|command| command == CMD_PREVIEW_PATCH));
-        assert!(!other.iter().any(|command| command == CMD_SAVE_PATCH));
+        for hidden in [CMD_SAVE_PATCH, CMD_PATCH_FORMATS] {
+            assert!(!vscode.iter().chain(&other).any(|command| command == hidden));
+        }
 
         let explicit = command_ids(&client(
             "Zed",

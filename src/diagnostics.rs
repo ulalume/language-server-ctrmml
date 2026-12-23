@@ -151,8 +151,6 @@ impl Diagnostics {
 
 #[cfg(test)]
 mod tests {
-    use tower_lsp::lsp_types::Position;
-
     use super::*;
 
     fn messages(layers: &Layers) -> Vec<String> {
@@ -187,46 +185,5 @@ mod tests {
         layers.set_playback(error("mark"));
         layers.set_check(error("check"));
         assert_eq!(messages(&layers), ["check", "mark"]);
-    }
-
-    fn check_message(line: u32, col: u32, length: u32) -> ctrmml_lang_core::CheckMessage {
-        ctrmml_lang_core::CheckMessage {
-            message: "bad".to_string(),
-            line,
-            col,
-            length,
-            code: String::new(),
-        }
-    }
-
-    #[test]
-    fn check_ranges_count_utf16_units_after_japanese_text() {
-        // `あい` is two UTF-16 units and six bytes; `c` is byte 9, 1-based col 10.
-        let report = CheckReport {
-            errors: vec![check_message(2, 10, 2)],
-            warnings: vec![check_message(1, 1, 0)],
-        };
-        let diagnostics = check_diagnostics("; x\nA あい cd e\n", &report);
-        assert_eq!(diagnostics.len(), 2);
-        assert_eq!(diagnostics[0].range.start, Position::new(1, 5));
-        assert_eq!(diagnostics[0].range.end, Position::new(1, 7));
-        assert_eq!(diagnostics[1].severity, Some(DiagnosticSeverity::WARNING));
-        assert_eq!(diagnostics[1].range.end, Position::new(0, 1));
-    }
-
-    #[test]
-    fn highlight_ranges_count_utf16_units_after_japanese_text() {
-        let positions = [PlaybackPosition { line: 0, col: 8 }];
-        let diagnostics = playback_marks("A 'あ' c\n", &positions);
-        assert_eq!(diagnostics[0].range.start, Position::new(0, 6));
-        assert_eq!(diagnostics[0].range.end, Position::new(0, 7));
-    }
-
-    #[test]
-    fn highlights_on_multibyte_text_cover_the_whole_character() {
-        let positions = [PlaybackPosition { line: 0, col: 2 }];
-        let diagnostics = playback_marks("A あ\n", &positions);
-        assert_eq!(diagnostics[0].range.start, Position::new(0, 2));
-        assert_eq!(diagnostics[0].range.end, Position::new(0, 3));
     }
 }

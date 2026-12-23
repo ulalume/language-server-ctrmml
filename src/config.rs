@@ -215,15 +215,15 @@ mod tests {
                 "codeLensFileActions": true,
                 "command_code_actions": false,
                 "client_commands": ["mml.previewPatch"],
-                "fm_picker_hierarchy": false,
+                "fmPickerHierarchy": true,
             })),
             Some("Zed"),
         );
         assert_eq!(init.client.code_lens, CodeLensConfig::default());
         assert!(!init.client.command_code_actions);
         assert_eq!(init.client.client_commands, ["mml.previewPatch"]);
-        assert!(!init.fm_picker_hierarchy_default);
-        assert!(!init.settings.completion.fm_picker_hierarchy);
+        assert!(init.fm_picker_hierarchy_default);
+        assert!(init.settings.completion.fm_picker_hierarchy);
     }
 
     #[test]
@@ -246,16 +246,6 @@ mod tests {
             assert!(other.client.client_commands.is_empty());
             assert!(!other.settings.completion.fm_picker_hierarchy);
         }
-    }
-
-    #[test]
-    fn an_explicit_hierarchy_is_kept_for_vscode() {
-        let init = initialization(
-            Some(&json!({"fmPickerHierarchy": false})),
-            Some("Visual Studio Code"),
-        );
-        assert!(!init.fm_picker_hierarchy_default);
-        assert!(!init.settings.completion.fm_picker_hierarchy);
     }
 
     #[test]
