@@ -117,37 +117,26 @@ fn is_skipped(entry: &DirEntry) -> bool {
 mod tests {
     use super::*;
 
-    fn temp_test_dir(label: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "ctrmml-files-{label}-{}-{unique}",
-            std::process::id()
-        ))
-    }
-
     #[test]
     fn scan_lists_wav_and_instrument_files() {
-        let root = temp_test_dir("scan");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
         std::fs::create_dir_all(root.join("samples")).expect("create test directory");
         std::fs::write(root.join("samples/kick.wav"), b"wave").expect("write wav");
         std::fs::write(root.join("samples/lead.dmp"), b"patch").expect("write dmp");
         std::fs::write(root.join("samples/notes.txt"), b"nope").expect("write txt");
 
-        let files = scan(&root);
+        let files = scan(root);
         assert_eq!(files.wav, vec![root.join("samples/kick.wav")]);
         assert_eq!(files.instruments.len(), 1);
         assert_eq!(files.instruments[0].path, root.join("samples/lead.dmp"));
         assert_eq!(files.instruments[0].len, 5);
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[test]
     fn scan_skips_hidden_entries_and_build_folders() {
-        let root = temp_test_dir("skip");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
         for dir in [".git", "node_modules/pkg", "target/debug", "songs"] {
             std::fs::create_dir_all(root.join(dir)).expect("create test directory");
         }
@@ -161,9 +150,7 @@ mod tests {
             std::fs::write(root.join(file), b"wave").expect("write wav");
         }
 
-        assert_eq!(scan(&root).wav, vec![root.join("songs/e.wav")]);
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
+        assert_eq!(scan(root).wav, vec![root.join("songs/e.wav")]);
     }
 
     #[cfg(unix)]
@@ -171,30 +158,27 @@ mod tests {
     fn scan_follows_file_symlinks() {
         use std::os::unix::fs::symlink;
 
-        let root = temp_test_dir("symlink");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
         std::fs::create_dir_all(root.join("samples")).expect("create test directory");
         std::fs::write(root.join("sample-data"), b"wave").expect("write target");
         symlink(root.join("sample-data"), root.join("samples/kick.wav")).expect("create symlink");
         symlink(root.join("sample-data"), root.join("samples/lead.dmp")).expect("create symlink");
 
-        let files = scan(&root);
+        let files = scan(root);
         assert_eq!(files.wav, vec![root.join("samples/kick.wav")]);
         assert_eq!(files.instruments[0].len, 4);
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[tokio::test]
     async fn listings_are_reused_until_stale() {
-        let root = temp_test_dir("reuse");
-        std::fs::create_dir_all(&root).expect("create test directory");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
         std::fs::write(root.join("a.wav"), b"wave").expect("write wav");
         let files = Arc::new(WorkspaceFiles::default());
 
-        assert_eq!(files.under(&root).await.wav.len(), 1);
+        assert_eq!(files.under(root).await.wav.len(), 1);
         std::fs::write(root.join("b.wav"), b"wave").expect("write wav");
-        assert_eq!(files.under(&root).await.wav.len(), 1);
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
+        assert_eq!(files.under(root).await.wav.len(), 1);
     }
 }

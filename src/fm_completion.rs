@@ -152,14 +152,6 @@ mod tests {
    29   6   7   4   4  34   0   3   5   0 ; OP3\n\
    30   8   5   3   7   7   0   1   0   0 ; OP4\n";
 
-    fn temp_test_dir(label: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_nanos();
-        std::env::temp_dir().join(format!("ctrmml-c5-{label}-{}-{unique}", std::process::id()))
-    }
-
     fn patch(name: &str, has_macros: bool, mml: &str) -> CachedPatch {
         CachedPatch {
             name: name.to_string(),
@@ -175,8 +167,8 @@ mod tests {
 
     #[test]
     fn scanned_instrument_files_parse_into_core_patches() {
-        let root = temp_test_dir("fm-parse");
-        std::fs::create_dir_all(&root).expect("create test directory");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_path_buf();
         std::fs::write(root.join("piano.dmp"), sample_dmp()).expect("write dmp");
 
         let files = scan(&root).instruments;
@@ -203,14 +195,12 @@ mod tests {
         );
         let insert = &list.items[0].insert.text;
         assert!(!insert.contains("@1") && insert.contains("OP4"), "{insert}");
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[test]
     fn unchanged_files_reuse_their_parsed_patches() {
-        let root = temp_test_dir("fm-reuse");
-        std::fs::create_dir_all(&root).expect("create test directory");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().to_path_buf();
         std::fs::write(root.join("piano.dmp"), sample_dmp()).expect("write dmp");
         let cache = FmPatchCache::default();
 
@@ -223,8 +213,6 @@ mod tests {
         changed[0].len += 1;
         let third = cache.patches(&changed);
         assert!(!Arc::ptr_eq(&first[0].1, &third[0].1));
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[test]
@@ -240,7 +228,7 @@ mod tests {
 
     #[test]
     fn cached_patches_convert_to_relative_core_contract() {
-        let root = temp_test_dir("fm-data");
+        let root = PathBuf::from(if cfg!(windows) { "C:/w" } else { "/w" });
         let document_dir = root.join("songs");
         let uri = url::Url::from_file_path(document_dir.join("demo.mml"))
             .expect("file URL")

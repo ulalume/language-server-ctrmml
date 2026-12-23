@@ -368,22 +368,7 @@ pub(crate) fn relative_path_display(path: &Path, roots: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::time::SystemTime;
-
     use super::*;
-
-    fn temp_test_dir(label: &str) -> PathBuf {
-        let unique = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "ctrmml-link-{label}-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).expect("create test directory");
-        dir.canonicalize().expect("canonical test directory")
-    }
 
     #[test]
     fn single_file_outputs_follow_the_tool() {
@@ -407,7 +392,8 @@ mod tests {
 
     #[test]
     fn directory_inputs_are_sorted_and_subdirectories_reported() {
-        let root = temp_test_dir("dir");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical temp dir");
         std::fs::create_dir_all(root.join("extra")).expect("create subdirectory");
         for file in ["b.mml", "a.MDS", "notes.txt", "extra/c.mml"] {
             std::fs::write(root.join(file), b"").expect("write file");
@@ -431,13 +417,12 @@ mod tests {
                 rom: root.join("quickrom.bin"),
             }
         );
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[test]
     fn config_is_found_above_the_document_within_the_workspace() {
-        let root = temp_test_dir("config");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path().canonicalize().expect("canonical temp dir");
         std::fs::create_dir_all(root.join("songs")).expect("create songs");
         std::fs::write(
             root.join("mdslink.json"),
@@ -469,8 +454,6 @@ mod tests {
         )
         .expect_err("no quickrom.json");
         assert!(missing.starts_with("quickrom.json not found"), "{missing}");
-
-        std::fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[test]

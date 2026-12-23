@@ -346,17 +346,6 @@ mod tests {
 
     use super::*;
 
-    fn temp_dir(label: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_nanos();
-        let dir =
-            env::temp_dir().join(format!("ctrmml-cmd-{label}-{}-{nonce}", std::process::id()));
-        fs::create_dir_all(&dir).expect("create test directory");
-        dir
-    }
-
     fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, data) in entries {
@@ -370,7 +359,8 @@ mod tests {
 
     #[test]
     fn zip_entries_outside_the_target_are_skipped() {
-        let root = temp_dir("zip-slip");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
         let out = root.join("out");
         fs::create_dir_all(&out).expect("create out");
         let archive = zip_bytes(&[("../escaped", b"x"), ("ctrmml-cmd", b"bin")]);
@@ -379,37 +369,36 @@ mod tests {
 
         assert!(out.join("ctrmml-cmd").is_file());
         assert!(!root.join("escaped").exists());
-        fs::remove_dir_all(root).expect("remove test directory");
     }
 
     #[test]
     fn install_moves_a_complete_release_into_place() {
-        let base = temp_dir("install");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let base = dir.path();
         let version_dir = base.join("ctrmml-cmd-v0");
         let archive = zip_bytes(&[("ctrmml-cmd", b"bin"), ("LICENSE", b"text")]);
 
-        let bin = install(&archive, true, &base, &version_dir, "ctrmml-cmd").expect("install");
+        let bin = install(&archive, true, base, &version_dir, "ctrmml-cmd").expect("install");
 
         assert_eq!(bin, version_dir.join("ctrmml-cmd"));
         assert!(bin.is_file());
-        let leftovers: Vec<_> = fs::read_dir(&base)
+        let leftovers: Vec<_> = fs::read_dir(base)
             .expect("read base")
             .flatten()
             .filter(|entry| entry.file_name().to_string_lossy().starts_with('.'))
             .collect();
         assert!(leftovers.is_empty());
-        fs::remove_dir_all(base).expect("remove test directory");
     }
 
     #[test]
     fn an_archive_without_the_binary_installs_nothing() {
-        let base = temp_dir("install-missing");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let base = dir.path();
         let version_dir = base.join("ctrmml-cmd-v0");
         let archive = zip_bytes(&[("README", b"text")]);
 
-        assert!(install(&archive, true, &base, &version_dir, "ctrmml-cmd").is_err());
+        assert!(install(&archive, true, base, &version_dir, "ctrmml-cmd").is_err());
         assert!(!version_dir.exists());
-        assert_eq!(fs::read_dir(&base).expect("read base").count(), 0);
-        fs::remove_dir_all(base).expect("remove test directory");
+        assert_eq!(fs::read_dir(base).expect("read base").count(), 0);
     }
 }
