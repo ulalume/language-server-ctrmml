@@ -29,6 +29,10 @@ pub struct LeadingTrackSelector {
 }
 
 impl LeadingTrackSelector {
+    pub(crate) fn tracks(&self) -> Vec<u32> {
+        self.spans.iter().map(|span| span.track_id).collect()
+    }
+
     /// The Mega Drive channels it selects, as `FM1, FM2`.
     pub(crate) fn channel_names(&self) -> Option<String> {
         let names: Vec<&str> = self
@@ -69,21 +73,20 @@ pub fn parse_leading_track_selector(line: &str) -> Option<LeadingTrackSelector> 
     (!spans.is_empty()).then_some(LeadingTrackSelector { spans, end: start })
 }
 
-/// The nearest selector at or above `line`, and its line.
-pub fn find_enclosing_track_selector(doc: &Doc, line: u32) -> Option<(LeadingTrackSelector, u32)> {
-    (0..=line)
-        .rev()
-        .find_map(|index| Some((parse_leading_track_selector(doc.line(index))?, index)))
+/// Whether the line leaves the selected tracks as they are.
+pub(crate) fn continues_track(line: &str) -> bool {
+    line.is_empty() || line.starts_with([' ', '\t', ';'])
 }
 
-/// Whether `line` holds track MML: the nearest line at or above it that is
-/// not indented or blank starts with a selector.
-pub fn line_carries_track_mml(doc: &Doc, line: u32) -> bool {
-    (0..=line)
+/// The selector of the track that the MML on `line` belongs to, and the
+/// selector's line. Blank and indented lines and comments continue the line
+/// above them.
+pub(crate) fn track_at(doc: &Doc, line: u32) -> Option<(LeadingTrackSelector, u32)> {
+    let continues = |text: &str| text.is_empty() || text.starts_with([' ', '\t', ';']);
+    let start = (0..=line)
         .rev()
-        .map(|index| doc.line(index))
-        .find(|text| text.bytes().next().is_some_and(|byte| byte > b' '))
-        .is_some_and(|text| parse_leading_track_selector(text).is_some())
+        .find(|&index| !continues(doc.line(index)))?;
+    Some((parse_leading_track_selector(doc.line(start))?, start))
 }
 
 #[cfg(test)]
@@ -101,8 +104,11 @@ mod tests {
             ("A0*5 c", &[0, 26, 5], 4),
         ] {
             let selector = parse_leading_track_selector(line).expect(line);
-            let tracks: Vec<u32> = selector.spans.iter().map(|span| span.track_id).collect();
-            assert_eq!((tracks.as_slice(), selector.end), (ids, end), "{line}");
+            assert_eq!(
+                (selector.tracks().as_slice(), selector.end),
+                (ids, end),
+                "{line}"
+            );
         }
         let span = parse_leading_track_selector("A*42 c").unwrap().spans[1];
         assert_eq!((span.start, span.end), (1, 4));
@@ -129,21 +135,24 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_enclosing_selector() {
-        let doc = Doc::new("; x\nAB o4\n c\n@1 fm\n\nC d");
-        let at = |line| find_enclosing_track_selector(&doc, line).map(|(s, at)| (s.end, at));
-        assert_eq!(at(0), None);
-        assert_eq!(at(1), Some((2, 1)));
-        assert_eq!(at(4), Some((2, 1)));
-        assert_eq!(at(5), Some((1, 5)));
-    }
-
-    #[test]
-    fn track_mml_includes_indented_continuations_only() {
-        let doc = Doc::new("#title c\n c\nA c\n\n\td\n; c\n e\n@1 fm\n 1 2");
-        let lines: Vec<u32> = (0..9)
-            .filter(|&l| line_carries_track_mml(&doc, l))
-            .collect();
-        assert_eq!(lines, [2, 3, 4]);
+    fn finds_the_track_of_a_line() {
+        let doc = Doc::new("; x\nAB o4\n c\n\n; x\n\td\n#title x\n c\n@1 fm\nC d\nx\n");
+        let lines = (0..doc.line_count()).map(|line| track_at(&doc, line).map(|(_, at)| at));
+        let ab = Some(1);
+        let expected = [
+            None,
+            ab,
+            ab,
+            ab,
+            ab,
+            ab,
+            None,
+            None,
+            None,
+            Some(9),
+            None,
+            None,
+        ];
+        assert!(lines.eq(expected));
     }
 }

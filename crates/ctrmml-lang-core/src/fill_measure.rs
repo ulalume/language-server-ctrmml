@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::doc::{CoreTextEdit, Doc, EditRange, Pos};
 use crate::instrument::{find_block_at, InstrumentType};
-use crate::track_selector::find_enclosing_track_selector;
+use crate::track_selector::track_at;
 
 /// A `numerator / denominator` time signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -87,7 +87,7 @@ pub fn fill_measure_plan(text: &str, line: u32, character: u32) -> Option<FillMe
     {
         return None;
     }
-    find_enclosing_track_selector(&doc, line)?;
+    track_at(&doc, line)?;
     let time_signature = scan_time_signature(text)?;
     let before = &doc.line(line)[..doc.column(Pos { line, character })];
     Some(FillMeasurePlan {

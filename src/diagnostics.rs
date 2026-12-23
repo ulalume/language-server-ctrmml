@@ -64,7 +64,7 @@ pub(crate) fn diagnostics_for_check_report(text: &str, report: &CheckReport) -> 
         .collect()
 }
 
-fn lsp_range(range: EditRange) -> Range {
+pub(crate) fn lsp_range(range: EditRange) -> Range {
     Range {
         start: Position::new(range.start.line, range.start.character),
         end: Position::new(range.end.line, range.end.character),

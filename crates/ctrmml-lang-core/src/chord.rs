@@ -135,7 +135,7 @@ fn letter_at(position: i32) -> char {
 }
 
 fn key_accidental(key_sig: &KeySig, position: i32) -> i32 {
-    key_sig.get_or_zero(letter_at(position)) as i32
+    key_sig.get(letter_at(position))
 }
 
 /// The tones of `chord` from `octave` up. With `rising`, each is in the
@@ -241,7 +241,7 @@ pub(crate) fn render_arpeggio(
 }
 
 /// The signs that move `up` octaves.
-fn octave_signs(up: i32) -> String {
+pub(crate) fn octave_signs(up: i32) -> String {
     let sign = if up > 0 { ">" } else { "<" };
     sign.repeat(up.unsigned_abs() as usize)
 }
@@ -274,7 +274,11 @@ impl ArpeggioPattern {
 mod tests {
     use super::*;
 
-    const NO_KEY: KeySig = KeySig::new();
+    fn key_sig(text: &str) -> KeySig {
+        let mut key_sig = KeySig::default();
+        key_sig.apply(text);
+        key_sig
+    }
 
     fn root(text: &str) -> Root {
         let mut chars = text.chars();
@@ -297,7 +301,7 @@ mod tests {
 
     fn stacked(text: &str, chord: Chord, octaves: &[i32], restore: bool) -> String {
         let stack = Stack { octaves, restore };
-        render_chord(root(text), chord, &NO_KEY, Some(&stack))
+        render_chord(root(text), chord, &KeySig::default(), Some(&stack))
     }
 
     #[test]
@@ -313,26 +317,32 @@ mod tests {
             ("c-", "dim", 3, "c-/d/f"),
             ("h", "m", 3, "b/d/f+"),
         ] {
-            assert_eq!(plain(root, chord(suffix, size), &NO_KEY), expected);
+            assert_eq!(
+                plain(root, chord(suffix, size), &KeySig::default()),
+                expected
+            );
         }
     }
 
     #[test]
     fn diatonic_chords_leave_accidentals_to_the_key_signature() {
         let [triad, seventh] = DIATONIC_CHORDS.map(Chord::Diatonic);
-        let key = KeySig::new().with('e', -1).with('f', 1);
+        let key = key_sig("-e+f");
         assert_eq!(plain("c", triad, &key), "c/e/g");
         assert_eq!(plain("d=", seventh, &key), "d=/f/a/c");
-        assert_eq!(plain("h", Chord::Diatonic(&[0, 4]), &NO_KEY), "b/f");
+        assert_eq!(
+            plain("h", Chord::Diatonic(&[0, 4]), &KeySig::default()),
+            "b/f"
+        );
     }
 
     #[test]
     fn accidentals_of_the_key_signature_are_not_repeated() {
-        let key = KeySig::new().with('e', -1);
+        let key = key_sig("-e");
         assert_eq!(plain("c", chord("m", 3), &key), "c/e/g");
         assert_eq!(plain("c", chord("", 3), &key), "c/e=/g");
         // F double sharp becomes g; the signature applies to that letter.
-        let key = KeySig::new().with('g', 1);
+        let key = key_sig("+g");
         assert_eq!(plain("b+", chord("", 3), &key), "b+/e/g=");
     }
 
@@ -369,7 +379,8 @@ mod tests {
     #[test]
     fn arpeggios_follow_the_pattern_and_end_in_their_octave() {
         use ArpeggioPattern::*;
-        let render = |text, chord, pattern| render_arpeggio(root(text), chord, &NO_KEY, pattern);
+        let render =
+            |text, chord, pattern| render_arpeggio(root(text), chord, &KeySig::default(), pattern);
         let f = chord("", 3);
         assert_eq!(render("f", f, Up), "fa>c<");
         assert_eq!(render("f", f, Down), ">c<af");
@@ -384,7 +395,7 @@ mod tests {
 
     #[test]
     fn a_typed_root_accidental_is_dropped_from_arpeggios_when_redundant() {
-        let key = KeySig::new().with('f', 1);
+        let key = key_sig("+f");
         let chord = Chord::Diatonic(&[0, 2, 4]);
         let render = |text| render_arpeggio(root(text), chord, &key, ArpeggioPattern::Up);
         assert_eq!(render("f+"), "fa>c<");

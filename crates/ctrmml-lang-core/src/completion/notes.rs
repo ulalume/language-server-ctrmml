@@ -6,10 +6,8 @@ use crate::chord::{
 };
 use crate::doc::EditRange;
 use crate::instrument::{find_block_at, InstrumentType};
-use crate::key_sig::scan_key_sig_at;
-use crate::octave_scan::scan_channel_context_at;
 use crate::text_scan::is_in_key_sig;
-use crate::track_selector::find_enclosing_track_selector;
+use crate::tracks::Tracks;
 
 /// Chords for as many notes as the track line has channels, or of every size
 /// when that is not 2, 3 or 4. `None` when the cursor is not after `{` and a
@@ -28,19 +26,18 @@ pub(super) fn chords(cursor: &Cursor, settings: &CompletionSettings) -> Option<V
         return Some(Vec::new());
     }
 
-    let selector = find_enclosing_track_selector(doc, line);
-    let channels = selector.map_or(0, |(selector, _)| selector.spans.len());
+    let tracks = Tracks::before(doc, line, before.len() - 1);
+    let channels = tracks.selected.len();
     let fits = |size: usize| size == channels || !matches!(channels, 2..=4);
-    let key_sig = scan_key_sig_at(doc, line + 1, cursor.column as u32 + 1);
-    let column = before.len() as u32;
-    let context = scan_channel_context_at(doc, line + 1, column, channels.max(3), None);
+    let key_sig = tracks.current().key_sig;
+    let octaves = tracks.octaves();
 
     let (close, after) = match cursor.after().strip_prefix('}') {
         Some(after) => ("", after.trim_start()),
         None => ("}", cursor.after().trim_start()),
     };
     let stack = Stack {
-        octaves: &context.octaves,
+        octaves: &octaves,
         restore: !after.is_empty() && !after.starts_with(';'),
     };
     let stack = (settings.chord_stack_mode == ChordStackMode::StackUp).then_some(&stack);
@@ -97,10 +94,14 @@ pub(super) fn chords(cursor: &Cursor, settings: &CompletionSettings) -> Option<V
 /// belong to one channel each.
 pub(super) fn arpeggios(cursor: &Cursor, settings: &CompletionSettings) -> Option<Vec<CoreItem>> {
     let (before, root) = split_root(cursor.before())?;
-    if !settings.arpeggio_enabled || root.letter == 'h' || is_in_braces(before) {
+    if !settings.arpeggio_enabled || root.letter == 'h' {
         return None;
     }
-    let key_sig = scan_key_sig_at(&cursor.doc, cursor.line_index + 1, cursor.column as u32 + 1);
+    let tracks = Tracks::before(&cursor.doc, cursor.line_index, before.len());
+    if tracks.branch.is_some() {
+        return None;
+    }
+    let key_sig = tracks.current().key_sig;
     let pattern = settings.arpeggio_pattern;
     let range = cursor.range_from(before.len());
     let typed = root_name(root);
@@ -139,20 +140,6 @@ fn split_root(text: &str) -> Option<(&str, Root)> {
     let letter = note.chars().next_back()?.to_ascii_lowercase();
     let root = Root { letter, accidental };
     matches!(letter, 'a'..='h').then(|| (&note[..note.len() - 1], root))
-}
-
-/// Whether `text` ends inside `{...}`.
-fn is_in_braces(text: &str) -> bool {
-    let mut closed = 0;
-    for ch in text.chars().rev() {
-        match ch {
-            '}' => closed += 1,
-            '{' if closed == 0 => return true,
-            '{' => closed -= 1,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// `C+` for `c+`.

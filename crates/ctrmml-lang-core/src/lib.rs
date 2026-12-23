@@ -7,7 +7,6 @@
 
 #![forbid(unsafe_code)]
 
-mod brace_state;
 mod chord;
 mod code_lens;
 pub mod completion;
@@ -18,12 +17,13 @@ mod fill_measure;
 mod hover;
 mod instrument;
 mod key_sig;
-mod octave_scan;
+mod lexer;
 mod preview_note;
 mod psg_tokens;
 mod symbols;
 mod text_scan;
 mod track_selector;
+mod tracks;
 pub mod transpose;
 
 pub use code_lens::{code_lens, CodeLens, CodeLensConfig, IconStyle};
