@@ -331,7 +331,7 @@ impl LanguageServer for Backend {
                     DataRequest::PcmPaths => DataPayload::PcmPaths(self.pcm_paths(&uri).await),
                     DataRequest::PcmFiles => DataPayload::PcmFiles(self.pcm_paths(&uri).await),
                     DataRequest::FmPatches { .. } => {
-                        DataPayload::FmPatches(self.fetch_fm_patches(&uri).await)
+                        DataPayload::FmPatches(self.fm_patches(&uri).await)
                     }
                     DataRequest::CursorTick => {
                         let timing = match self.command_path().await {
