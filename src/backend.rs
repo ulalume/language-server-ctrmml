@@ -53,6 +53,8 @@ pub(crate) struct Backend {
     /// Why the last check could not run.
     pub(crate) check_failure: Arc<Mutex<Option<String>>>,
     pub(crate) playback: Arc<Mutex<Option<Playback>>>,
+    /// Counts requests to play or stop, so only the last one takes effect.
+    pub(crate) playback_seq: Arc<AtomicU64>,
     pub(crate) last_doc: Arc<RwLock<Option<String>>>,
 }
 
@@ -71,6 +73,7 @@ impl Backend {
             checks: Arc::default(),
             check_failure: Arc::default(),
             playback: Arc::default(),
+            playback_seq: Arc::default(),
             last_doc: Arc::default(),
         }
     }
