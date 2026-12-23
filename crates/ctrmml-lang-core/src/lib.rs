@@ -26,7 +26,7 @@ pub mod instrument_preview;
 pub mod key_sig;
 pub mod octave_scan;
 pub mod preview_note;
-pub mod psg_parser;
+pub mod psg_tokens;
 pub mod string_model;
 pub mod symbols;
 pub mod text_scan;
@@ -72,10 +72,7 @@ pub use instrument_preview::{build_preview_mml, extract_instrument_block, Extrac
 pub use key_sig::{default_key_sig, parse_key_sig, scale_for_name, scan_key_sig_at, KeySig};
 pub use octave_scan::{scan_brace_state_at, scan_channel_context_at, ChannelContext};
 pub use preview_note::{cursor_context, preview_note_at, CursorContext, PreviewNoteHit};
-pub use psg_parser::{
-    compute_timeline, node_effective_length, node_start_frame, parse_psg_mml, serialize_psg_mml,
-    total_duration, PsgEnvelope, PsgNode, TimePoint,
-};
+pub use psg_tokens::{psg_tokens, PsgToken, PsgTokenKind};
 pub use string_model::{BorrowedLinesModel, LinesModel};
 pub use symbols::{definition_at, document_symbols, DocumentSymbol, SymbolKind};
 pub use text_scan::{
