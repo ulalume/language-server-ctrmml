@@ -7,16 +7,14 @@ use std::{
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell, RwLock};
 use tokio::task::AbortHandle;
-use tower_lsp::Client;
-
-use ctrmml_lang_core::completion::CompletionSettings;
+use tower_lsp::{lsp_types::Url, Client};
 
 use crate::config::{Initialization, Settings};
 use crate::ctrmml_cmd::resolve_command_path;
 use crate::diagnostics::Diagnostics;
 use crate::fm_completion::FmPatchCache;
 use crate::playback::Playback;
-use crate::utils::read_file_text;
+use crate::utils::{is_mml_uri, read_file_text};
 use crate::workspace_files::WorkspaceFiles;
 
 /// Client facts fixed by `initialize`.
@@ -87,14 +85,6 @@ impl Backend {
         self.settings.read().expect("settings lock").clone()
     }
 
-    pub(crate) fn completion_settings(&self) -> CompletionSettings {
-        self.settings
-            .read()
-            .expect("settings lock")
-            .completion
-            .clone()
-    }
-
     pub(crate) fn set_settings(&self, settings: Settings) {
         *self.settings.write().expect("settings lock") = settings;
     }
@@ -103,16 +93,31 @@ impl Backend {
         if let Some(Value::String(uri)) = args.first() {
             return Ok(uri.clone());
         }
-        if let Some(uri) = self.last_doc.read().await.clone() {
-            return Ok(uri);
+        let last_doc = self.last_doc.read().await.clone();
+        last_doc.ok_or_else(|| "no active document".to_string())
+    }
+
+    pub(crate) async fn set_open_text(&self, uri: &str, text: String) {
+        self.docs.write().await.insert(uri.to_string(), text);
+        *self.last_doc.write().await = Some(uri.to_string());
+    }
+
+    pub(crate) async fn open_text(&self, uri: &str) -> Option<String> {
+        self.docs.read().await.get(uri).cloned()
+    }
+
+    /// The text of an open `.mml` document.
+    pub(crate) async fn open_song(&self, uri: &Url) -> Option<String> {
+        if !is_mml_uri(uri.as_str()) {
+            return None;
         }
-        Err("no active document".to_string())
+        self.open_text(uri.as_str()).await
     }
 
     /// The open document's text, else the file's.
     pub(crate) async fn document_text(&self, uri: &str) -> Option<String> {
-        if let Some(text) = self.docs.read().await.get(uri) {
-            return Some(text.clone());
+        if let Some(text) = self.open_text(uri).await {
+            return Some(text);
         }
         let uri = uri.to_string();
         tokio::task::spawn_blocking(move || read_file_text(&uri))

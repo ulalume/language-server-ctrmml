@@ -1,16 +1,16 @@
 mod backend;
 mod check;
+mod code_actions;
+mod commands;
 mod config;
 mod convert;
 mod ctrmml_cmd;
 mod diagnostics;
 mod export;
-mod fill_measure;
 mod fm_completion;
 mod link;
-mod lsp;
-mod lsp_commands;
 mod playback;
+mod server;
 mod utils;
 mod workspace_files;
 

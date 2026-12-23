@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use ctrmml_lang_core::completion::CompletionSettings;
 use ctrmml_lang_core::{CodeLensConfig, IconStyle};
 
-use crate::lsp_commands::{CMD_LOAD_PATCH, CMD_PREVIEW_PATCH, CMD_SAVE_PATCH};
+use crate::commands::{CMD_LOAD_PATCH, CMD_PREVIEW_PATCH, CMD_SAVE_PATCH};
 
 /// Settings a client may change while the server runs.
 #[derive(Debug, Clone, Default, PartialEq)]
