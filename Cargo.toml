@@ -27,7 +27,7 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 url = "2.5.0"
 walkdir = "2.5.0"
 which = "8"
-ym2612-format = { git = "https://github.com/ulalume/ym2612_format.git", tag = "v0.4.1" }
+ym2612-format = { git = "https://github.com/ulalume/ym2612_format.git", tag = "v0.5.0" }
 
 [target.'cfg(windows)'.dependencies]
 # The inflate implementation `zip` uses.
