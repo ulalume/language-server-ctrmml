@@ -31,11 +31,8 @@ impl LinkTool {
         }
     }
 
-    fn config_name(self) -> &'static str {
-        match self {
-            Self::Mdslink => "mdslink.json",
-            Self::Quickrom => "quickrom.json",
-        }
+    fn config_name(self) -> String {
+        format!("{}.json", self.name())
     }
 
     /// Menu titles for each source.

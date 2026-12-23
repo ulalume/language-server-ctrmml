@@ -25,52 +25,42 @@ pub(crate) const CMD_QUICKROM_FILE: &str = "ctrmml.quickromFile";
 pub(crate) const CMD_QUICKROM_DIRECTORY: &str = "ctrmml.quickromDirectory";
 pub(crate) const CMD_QUICKROM_FROM_CONFIG: &str = "ctrmml.quickromFromConfig";
 pub(crate) const CMD_QUICKROM_MENU: &str = "ctrmml.quickromMenu";
-/// Code-lens preview command. The web editor wires the lens chip to the
-/// `mml.` namespace; vscode-ctrmml / zed-ctrmml forward clicks to the
-/// LSP which builds a preview MML from the selected `@N <type>` block
-/// and plays it via the existing playback infrastructure.
+/// Plays the `@N <type>` block a lens stands on.
 pub(crate) const CMD_PREVIEW_PATCH: &str = "mml.previewPatch";
-/// Code-lens save command — converts the `@N fm` block to a patch
-/// file format (DMP / INS / TFI / …).
+/// Writes the block to a patch file. It needs a file dialog, so only
+/// clients that have one send it; it is never advertised.
 pub(crate) const CMD_SAVE_PATCH: &str = "mml.savePatch";
-/// Code-lens load command; only clients handle it.
+/// Handled by clients only.
 pub(crate) const CMD_LOAD_PATCH: &str = "mml.loadPatch";
-/// Returns the ym2612_format descriptor list. Client-side plumbing for
-/// save dialogs; not in `COMMANDS`, so it stays out of code-action menus.
+/// Returns the `ym2612_format` descriptors for a client's save dialog. Not
+/// advertised.
 pub(crate) const CMD_PATCH_FORMATS: &str = "ctrmml.patchFormats";
 
-/// The advertised commands and their titles, besides `mml.previewPatch`.
-pub(crate) const COMMANDS: [(&str, &str); 13] = [
-    (CMD_PLAY, "ctrmml: play"),
-    (CMD_PLAY_FROM_CURSOR, "ctrmml: play from cursor"),
-    (CMD_STOP, "ctrmml: stop"),
-    (CMD_EXPORT_VGM, "ctrmml: export vgm"),
-    (CMD_EXPORT_WAV, "ctrmml: export wav"),
-    (CMD_MDSLINK_FILE, "ctrmml: mdslink file"),
-    (CMD_MDSLINK_DIRECTORY, "ctrmml: mdslink directory"),
-    (CMD_MDSLINK_FROM_CONFIG, "ctrmml: mdslink from mdslink.json"),
-    (CMD_MDSLINK_MENU, "ctrmml: mdslink..."),
-    (CMD_QUICKROM_FILE, "ctrmml: quickrom file"),
-    (CMD_QUICKROM_DIRECTORY, "ctrmml: quickrom directory"),
-    (
-        CMD_QUICKROM_FROM_CONFIG,
-        "ctrmml: quickrom from quickrom.json",
-    ),
-    (CMD_QUICKROM_MENU, "ctrmml: quickrom..."),
+const ADVERTISED: [&str; 14] = [
+    CMD_PLAY,
+    CMD_PLAY_FROM_CURSOR,
+    CMD_STOP,
+    CMD_EXPORT_VGM,
+    CMD_EXPORT_WAV,
+    CMD_MDSLINK_FILE,
+    CMD_MDSLINK_DIRECTORY,
+    CMD_MDSLINK_FROM_CONFIG,
+    CMD_MDSLINK_MENU,
+    CMD_QUICKROM_FILE,
+    CMD_QUICKROM_DIRECTORY,
+    CMD_QUICKROM_FROM_CONFIG,
+    CMD_QUICKROM_MENU,
+    CMD_PREVIEW_PATCH,
 ];
 
-/// The commands to advertise: these and `mml.previewPatch`, minus the
-/// ones the client registers itself (vscode-languageclient registers a
-/// forwarder for every advertised command, and a duplicate registration
-/// throws). `mml.savePatch` needs client-side file UI and is never
-/// advertised; the server still runs it by name.
+/// The commands to advertise, without the ones the client registers itself:
+/// vscode-languageclient registers a forwarder for every advertised
+/// command, and a duplicate registration throws.
 pub(crate) fn command_ids(client: &ClientOptions) -> Vec<String> {
-    COMMANDS
+    ADVERTISED
         .iter()
-        .map(|(id, _)| *id)
-        .chain([CMD_PREVIEW_PATCH])
-        .filter(|id| !client.client_commands.iter().any(|own| own == id))
-        .map(str::to_string)
+        .filter(|id| !client.client_commands.iter().any(|own| own == *id))
+        .map(|id| id.to_string())
         .collect()
 }
 

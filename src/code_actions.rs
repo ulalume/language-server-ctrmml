@@ -19,7 +19,7 @@ use tower_lsp::lsp_types::{
 use crate::backend::Backend;
 use crate::commands::{
     CMD_EXPORT_VGM, CMD_EXPORT_WAV, CMD_MDSLINK_MENU, CMD_PLAY, CMD_PLAY_FROM_CURSOR,
-    CMD_QUICKROM_MENU, CMD_STOP, COMMANDS,
+    CMD_QUICKROM_MENU, CMD_STOP,
 };
 use crate::convert::{core_pos, lsp_edit, workspace_edit};
 use crate::ctrmml_cmd::run_ctrmml_cmd;
@@ -197,28 +197,23 @@ fn transpose_action(
 
 fn command_actions(uri: &Url, start: Position) -> impl Iterator<Item = CodeAction> {
     let uri = json!(uri);
+    let cursor = vec![uri.clone(), json!(start.line), json!(start.character)];
     [
-        (CMD_PLAY, vec![uri.clone()]),
-        (
-            CMD_PLAY_FROM_CURSOR,
-            vec![uri.clone(), json!(start.line), json!(start.character)],
-        ),
-        (CMD_STOP, Vec::new()),
-        (CMD_EXPORT_VGM, vec![uri.clone()]),
-        (CMD_EXPORT_WAV, vec![uri.clone()]),
-        (CMD_QUICKROM_MENU, vec![uri.clone()]),
-        (CMD_MDSLINK_MENU, vec![uri]),
+        ("play", CMD_PLAY, vec![uri.clone()]),
+        ("play from cursor", CMD_PLAY_FROM_CURSOR, cursor),
+        ("stop", CMD_STOP, Vec::new()),
+        ("export vgm", CMD_EXPORT_VGM, vec![uri.clone()]),
+        ("export wav", CMD_EXPORT_WAV, vec![uri.clone()]),
+        ("quickrom...", CMD_QUICKROM_MENU, vec![uri.clone()]),
+        ("mdslink...", CMD_MDSLINK_MENU, vec![uri]),
     ]
     .into_iter()
-    .map(|(id, arguments)| {
-        let title = COMMANDS
-            .iter()
-            .find_map(|(known, title)| (*known == id).then_some(*title))
-            .unwrap_or(id);
+    .map(|(name, id, arguments)| {
+        let title = format!("ctrmml: {name}");
         CodeAction {
-            title: title.to_string(),
+            title: title.clone(),
             command: Some(Command {
-                title: title.to_string(),
+                title,
                 command: id.to_string(),
                 arguments: (!arguments.is_empty()).then_some(arguments),
             }),
