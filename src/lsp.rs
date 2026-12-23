@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower_lsp::{
     jsonrpc::Result,
     lsp_types::{
@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use crate::backend::{Backend, Session};
 use crate::check::CHECK_DEBOUNCE;
-use crate::config::{configured_settings, initialization};
+use crate::config::initialization;
 use crate::diagnostics::publish_check_diagnostics;
 use crate::export::ExportFormat;
 use crate::fill_measure::{
@@ -57,56 +57,40 @@ impl LanguageServer for Backend {
             params.initialization_options.as_ref(),
             params.client_info.as_ref().map(|info| info.name.as_str()),
         );
-        let workspace = params.capabilities.workspace.as_ref();
-        let supports_configuration =
-            workspace.is_some_and(|workspace| workspace.configuration == Some(true));
-        let supports_configuration_registration = workspace
-            .and_then(|workspace| workspace.did_change_configuration.as_ref())
-            .is_some_and(|capability| capability.dynamic_registration == Some(true));
-        let supports_completion_as_is = params
-            .capabilities
-            .text_document
-            .as_ref()
-            .and_then(|text_document| text_document.completion.as_ref())
-            .and_then(|completion| completion.completion_item.as_ref())
-            .and_then(|item| item.insert_text_mode_support.as_ref())
-            .is_some_and(|support| support.value_set.contains(&InsertTextMode::AS_IS));
-        let supports_code_action_resolve = params
-            .capabilities
-            .text_document
-            .as_ref()
-            .and_then(|text_document| text_document.code_action.as_ref())
-            .is_some_and(|code_action| {
-                code_action.data_support == Some(true)
-                    && code_action
-                        .resolve_support
-                        .as_ref()
-                        .is_some_and(|support| support.properties.iter().any(|p| p == "edit"))
-            });
-
-        let mut roots = Vec::new();
-        if let Some(folders) = params.workspace_folders {
-            for folder in folders {
-                if let Ok(path) = folder.uri.to_file_path() {
-                    roots.push(path);
-                }
-            }
-        } else if let Some(uri) = params.root_uri {
-            if let Ok(path) = uri.to_file_path() {
-                roots.push(path);
-            }
-        }
-
         let commands = command_ids(&init.client);
+        let folders = match params.workspace_folders {
+            Some(folders) => folders.into_iter().map(|folder| folder.uri).collect(),
+            None => Vec::from_iter(params.root_uri),
+        };
+
+        let capabilities = json!(params.capabilities);
+        let supports = |pointer: &str| capabilities.pointer(pointer) == Some(&json!(true));
+        let lists = |pointer: &str, value: Value| {
+            capabilities
+                .pointer(pointer)
+                .and_then(Value::as_array)
+                .is_some_and(|values| values.contains(&value))
+        };
+        let supports_code_action_resolve = supports("/textDocument/codeAction/dataSupport")
+            && lists(
+                "/textDocument/codeAction/resolveSupport/properties",
+                json!("edit"),
+            );
         self.start_session(Session {
-            client: init.client,
-            roots,
-            initial_settings: init.settings,
-            fm_picker_hierarchy_default: init.fm_picker_hierarchy_default,
-            supports_completion_as_is,
+            init,
+            roots: folders
+                .iter()
+                .filter_map(|folder| folder.to_file_path().ok())
+                .collect(),
+            supports_completion_as_is: lists(
+                "/textDocument/completion/completionItem/insertTextModeSupport/valueSet",
+                json!(InsertTextMode::AS_IS),
+            ),
             supports_code_action_resolve,
-            supports_configuration,
-            supports_configuration_registration,
+            supports_configuration: supports("/workspace/configuration"),
+            supports_configuration_registration: supports(
+                "/workspace/didChangeConfiguration/dynamicRegistration",
+            ),
         });
 
         Ok(InitializeResult {
@@ -165,7 +149,7 @@ impl LanguageServer for Backend {
             let registration = Registration {
                 id: "ctrmml-configuration".to_string(),
                 method: "workspace/didChangeConfiguration".to_string(),
-                register_options: Some(serde_json::json!({ "section": CONFIGURATION_SECTION })),
+                register_options: Some(json!({ "section": CONFIGURATION_SECTION })),
             };
             if let Err(error) = client.register_capability(vec![registration]).await {
                 eprintln!("configuration registration failed: {error}");
@@ -199,12 +183,7 @@ impl LanguageServer for Backend {
             if this.settings_seq.load(Ordering::SeqCst) != seq {
                 return;
             }
-            let session = this.session();
-            this.set_settings(configured_settings(
-                &session.initial_settings,
-                &value,
-                session.fm_picker_hierarchy_default,
-            ));
+            this.set_settings(this.session().init.configured(&value));
         });
     }
 
@@ -392,7 +371,7 @@ impl LanguageServer for Backend {
             .cloned()
             .unwrap_or_default();
         let mut out = Vec::new();
-        for lens in code_lens(&text, self.session().client.code_lens) {
+        for lens in code_lens(&text, self.session().init.client.code_lens) {
             // The lens's anchor span is the entire line; clients are free
             // to position the chip however they like.
             let line = lens.line;
@@ -434,7 +413,7 @@ impl LanguageServer for Backend {
             return Ok(None);
         }
         let start = params.range.start;
-        let mut actions = if self.session().client.command_code_actions {
+        let mut actions = if self.session().init.client.command_code_actions {
             code_actions(&uri_str, start)
         } else {
             Vec::new()
@@ -886,7 +865,7 @@ mod tests {
         }
         assert!(formats
             .iter()
-            .any(|format| format["can_write"] == serde_json::json!(true)));
+            .any(|format| format["can_write"] == json!(true)));
     }
 
     fn core_item(kind: CoreItemKind) -> CoreItem {

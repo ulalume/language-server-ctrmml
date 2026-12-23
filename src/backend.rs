@@ -11,7 +11,7 @@ use tower_lsp::Client;
 use ctrmml_lang_core::completion::CompletionSettings;
 
 use crate::check::CheckQueue;
-use crate::config::{ClientOptions, Settings};
+use crate::config::{Initialization, Settings};
 use crate::ctrmml_cmd::resolve_command_path;
 use crate::diagnostics::DiagnosticStoreHandle;
 use crate::fm_completion::FmPatchCache;
@@ -20,32 +20,14 @@ use crate::utils::read_file_text;
 use crate::workspace_files::WorkspaceFiles;
 
 /// Client facts fixed by `initialize`.
+#[derive(Default)]
 pub(crate) struct Session {
-    pub(crate) client: ClientOptions,
+    pub(crate) init: Initialization,
     pub(crate) roots: Vec<PathBuf>,
-    /// Settings from `initializationOptions`; configuration applies on top.
-    pub(crate) initial_settings: Settings,
-    pub(crate) fm_picker_hierarchy_default: bool,
     pub(crate) supports_completion_as_is: bool,
     pub(crate) supports_code_action_resolve: bool,
     pub(crate) supports_configuration: bool,
     pub(crate) supports_configuration_registration: bool,
-}
-
-impl Default for Session {
-    fn default() -> Self {
-        let init = crate::config::initialization(None, None);
-        Self {
-            client: init.client,
-            roots: Vec::new(),
-            initial_settings: init.settings,
-            fm_picker_hierarchy_default: init.fm_picker_hierarchy_default,
-            supports_completion_as_is: false,
-            supports_code_action_resolve: false,
-            supports_configuration: false,
-            supports_configuration_registration: false,
-        }
-    }
 }
 
 /// The resolved `ctrmml-cmd`, for one configured path.
@@ -98,7 +80,7 @@ impl Backend {
     }
 
     pub(crate) fn start_session(&self, session: Session) {
-        self.set_settings(session.initial_settings.clone());
+        self.set_settings(session.init.settings.clone());
         let _ = self.session.set(session);
     }
 
