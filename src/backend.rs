@@ -50,6 +50,8 @@ pub(crate) struct Backend {
     pub(crate) diagnostics: Arc<Diagnostics>,
     /// The latest check scheduled for each document.
     pub(crate) checks: Arc<std::sync::Mutex<HashMap<String, AbortHandle>>>,
+    /// Why the last check could not run.
+    pub(crate) check_failure: Arc<Mutex<Option<String>>>,
     pub(crate) playback: Arc<Mutex<Option<Playback>>>,
     pub(crate) last_doc: Arc<RwLock<Option<String>>>,
 }
@@ -67,6 +69,7 @@ impl Backend {
             workspace_files: Arc::default(),
             fm_patches: Arc::default(),
             checks: Arc::default(),
+            check_failure: Arc::default(),
             playback: Arc::default(),
             last_doc: Arc::default(),
         }

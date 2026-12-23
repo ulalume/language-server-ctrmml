@@ -24,12 +24,8 @@ impl Backend {
         let task_uri = uri.clone();
         let task = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            if let Err(err) = backend.run_check(&task_uri).await {
-                backend
-                    .client
-                    .log_message(MessageType::WARNING, format!("ctrmml check: {err}"))
-                    .await;
-            }
+            let failure = backend.run_check(&task_uri).await.err();
+            backend.report_check_failure(failure).await;
         });
         if let Some(previous) = checks.insert(uri, task.abort_handle()) {
             previous.abort();
@@ -40,6 +36,21 @@ impl Backend {
         if let Some(check) = self.checks.lock().expect("checks lock").remove(uri) {
             check.abort();
         }
+    }
+
+    /// Log why a check could not run. The user sees a reason once, until a
+    /// check runs again.
+    async fn report_check_failure(&self, failure: Option<String>) {
+        let mut shown = self.check_failure.lock().await;
+        if let Some(err) = &failure {
+            let message = format!("ctrmml check: {err}");
+            if *shown == failure {
+                self.client.log_message(MessageType::WARNING, message).await;
+            } else {
+                self.client.show_message(MessageType::ERROR, message).await;
+            }
+        }
+        *shown = failure;
     }
 
     async fn run_check(&self, uri: &str) -> Result<(), String> {
