@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::diagnostics::lsp_range;
 use ctrmml_lang_core::{transpose_selection, Direction, EditRange, Pos};
 use serde_json::{json, Value};
 use tower_lsp::lsp_types::{
@@ -140,9 +141,8 @@ pub(crate) fn transpose_code_action(
         Direction::Up => "ctrmml: transpose up (semitone)",
         Direction::Down => "ctrmml: transpose down (semitone)",
     };
-    // The edit replaces exactly the selection.
     let text_edit = TextEdit {
-        range,
+        range: lsp_range(edit.range),
         new_text: edit.new_text,
     };
     let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();

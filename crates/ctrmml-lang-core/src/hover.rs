@@ -7,10 +7,11 @@ use serde::Serialize;
 use crate::doc::{Doc, EditRange, Pos};
 use crate::docs::{all_docs, command_entry, find_entry, DocEntry};
 use crate::instrument::{instrument_header_at, instrument_header_for_keyword_line};
+use crate::lexer::{Command, Lexer};
 use crate::text_scan::{
-    digits_len, is_at_number, is_in_comment, is_in_key_sig, quote_bounds, whitespace_token_at,
+    digits_len, is_at_number, is_in_comment, quote_bounds, whitespace_token_at,
 };
-use crate::track_selector::parse_leading_track_selector;
+use crate::track_selector::{parse_leading_track_selector, track_at};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
@@ -57,11 +58,6 @@ impl Hit {
             ..Self::new(&entry.label, doc, span)
         }
     }
-
-    fn command(key: &str, span: Range<usize>) -> Option<Self> {
-        let entry = find_entry(&all_docs().commands, key)?;
-        Some(Self::entry("commands", entry, span))
-    }
 }
 
 /// The help for what is at 0-based `line` and UTF-16 `character`.
@@ -77,7 +73,8 @@ pub fn hover_at(text: &str, line: u32, character: u32) -> Option<HoverInfo> {
         .or_else(|| psg_hit(&doc, line, column))
         .or_else(|| track_hit(content, column))
         .or_else(|| quoted_command_hit(content, column))
-        .or_else(|| token_hit(content, column))?;
+        .or_else(|| token_hit(content, column))
+        .or_else(|| command_hit(&doc, line, column))?;
     let EditRange { start, end } = doc.range(line, hit.span.start, hit.span.end);
     Some(HoverInfo {
         markdown: hit.markdown,
@@ -149,14 +146,6 @@ fn token_hit(line: &str, column: usize) -> Option<Hit> {
     }
 
     let keyword = line.trim_start().strip_prefix('#');
-    let (before, after) = line.split_at(column);
-    let is_key_sig =
-        is_in_key_sig(line, column) || (before.ends_with('_') && after.starts_with('{'));
-    let is_symbol = after.starts_with(['[', ']', '(', ')', '|', '/', '{', '}', '>', '<']);
-    if keyword.is_none() && is_symbol && !is_key_sig {
-        return Hit::command(&after[..1], column..column + 1);
-    }
-
     let (token, start, end) = token?;
     let keyword = keyword.and_then(|keyword| keyword.split_whitespace().next());
     if keyword.is_some() && !line[..start].trim().is_empty() {
@@ -176,23 +165,12 @@ fn token_hit(line: &str, column: usize) -> Option<Hit> {
     if instrument.is_some() {
         return instrument;
     }
-    if after.starts_with("\\=") {
-        return Hit::command("\\=", column..column + 2);
-    }
-    if after.starts_with('\\') {
-        return Hit::command("\\", column..column + 1);
-    }
-    if after.starts_with('=') && before.ends_with('\\') {
-        return Hit::command("\\=", column - 1..column + 1);
-    }
     if let Some(entry) = find_entry(&docs.instrument_types, token) {
         return Some(Hit::entry("instrument_types", entry, start..end));
     }
     let is_parameter = |entry: &&DocEntry| token.starts_with(&entry.key);
-    if let Some(entry) = docs.rate_offset.iter().find(is_parameter) {
-        return Some(Hit::entry("rate_offset", entry, start..end));
-    }
-    command_hit(token, start, column)
+    let entry = docs.rate_offset.iter().find(is_parameter)?;
+    Some(Hit::entry("rate_offset", entry, start..end))
 }
 
 /// `@N` or `@MN` around `column` in the `token` that begins at `start`.
@@ -213,68 +191,27 @@ fn at_number_hit(token: &str, start: usize, column: usize) -> Option<Hit> {
     Some(Hit::entry("at_meta", entry, start + at..start + end))
 }
 
-/// The command around `column` in the `token` that begins at `start`.
-fn command_hit(token: &str, start: usize, column: usize) -> Option<Hit> {
-    let offset = (column - start).min(token.len() - 1);
-    let mut at = 0;
-    while at <= offset {
-        let rest = &token[at..];
-        let Some((key, length)) = command_at_start(rest) else {
-            at += rest.chars().next()?.len_utf8();
-            continue;
-        };
-        if offset < at + length {
-            let is_accidental = offset == at + 1 && rest[1..].starts_with(['+', '-', '=']);
-            if key == "notes" && is_accidental {
-                return None;
-            }
-            let signed = rest[1..].starts_with(['+', '-']);
-            let entry = command_entry(key, signed)?;
-            return Some(Hit::entry(
-                "commands",
-                entry,
-                start + at..start + at + length,
-            ));
-        }
-        at += length;
-    }
-    None
-}
-
-/// The docs key and the length of the command `text` starts with.
-fn command_at_start(text: &str) -> Option<(&str, usize)> {
-    /// Where the number at `at` ends.
-    fn number_end(text: &str, at: usize) -> usize {
-        let sign = text[at..].starts_with(['+', '-']) as usize;
-        at + sign + digits_len(&text[at + sign..])
-    }
-    let first = text.chars().next()?;
-    match first {
-        'a'..='h' => {
-            let mut end = 1 + text[1..].starts_with(['+', '-', '=']) as usize;
-            end += text[end..].starts_with(':') as usize;
-            end += digits_len(&text[end..]);
-            let dotted = text[end..].trim_start_matches('.');
-            Some(("notes", text.len() - dotted.len()))
-        }
-        '_' => {
-            let sign = 1 + text.starts_with("__") as usize;
-            if text[sign..].starts_with('{') {
-                let end = text.find('}').map_or(text.len(), |close| close + 1);
-                Some(("_{", end))
-            } else {
-                Some((&text[..sign], number_end(text, sign)))
-            }
-        }
-        '\\' if text.starts_with("\\=") => {
-            let delay = number_end(text, 2);
-            let comma = text[delay..].starts_with(',') as usize;
-            Some(("\\=", number_end(text, delay + comma)))
-        }
-        '\\' => Some(("\\", 1 + digits_len(&text[1..]))),
-        _ if "olQqCRLstTvVpkKMGDr^&".contains(first) => Some((&text[..1], number_end(text, 1))),
-        _ => None,
-    }
+/// The command around or right before `column` of a track line, with its
+/// arguments.
+fn command_hit(doc: &Doc, line: u32, column: usize) -> Option<Hit> {
+    let (selector, track_line) = track_at(doc, line)?;
+    let start = if line == track_line { selector.end } else { 0 };
+    let line = doc.line(line);
+    let (_, _, end) = whitespace_token_at(line, column)?;
+    let column = column.min(end - 1);
+    let token = Lexer::new(line, start).find(|token| token.end > column)?;
+    let command = &line[token.start..token.end];
+    let key = match token.command {
+        _ if column < token.start => return None,
+        Command::Note { .. } => "notes",
+        Command::KeySig(_) => "_{",
+        _ if command.starts_with("__") => "__",
+        _ if command.starts_with("\\=") => "\\=",
+        _ => &command[..command.chars().next()?.len_utf8()],
+    };
+    let signed = command.trim_start_matches(key).starts_with(['+', '-']);
+    let entry = command_entry(key, signed)?;
+    Some(Hit::entry("commands", entry, token.start..token.end))
 }
 
 /// Whether `text` is digits only.
@@ -471,6 +408,10 @@ mod tests {
             ("A __-12", 4, "__-12", "commands __"),
             ("A \\=2,5", 5, "\\=2,5", "commands \\="),
             ("A [c]2", 2, "[", "commands ["),
+            ("A [c]2", 5, "]2", "commands ]"),
+            ("A c+4", 3, "c+4", "commands notes"),
+            ("A c+4", 5, "c+4", "commands notes"),
+            ("A c\n  o 4", 0, "A", "tracks letters"),
             ("A {a/b}", 4, "/", "commands /"),
             ("A 'lfo 0 5'", 8, "'lfo 0 5'", "platform_commands lfo"),
             ("A 'あ' @1 c", 8, "@1", "at_meta @<num>"),
@@ -488,6 +429,8 @@ mod tests {
             ("#title a/b [c]", 11),
             ("A c ; o4", 7),
             ("A E5 c", 2),
+            ("A c  d", 4),
+            ("c", 0),
             ("A @E1", 3),
         ] {
             assert_eq!(hover(text, 0, column), None, "{text}");

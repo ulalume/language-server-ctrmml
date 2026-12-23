@@ -104,7 +104,7 @@ pub fn preview_note_at(text: &str, line: u32, character: u32, typed: &str) -> Js
         .and_then(|typed| core::preview_note_at(text, line, character, typed)))
 }
 
-#[wasm_bindgen(js_name = cursorContext, unchecked_return_type = "CursorContext")]
+#[wasm_bindgen(js_name = cursorContext, unchecked_return_type = "CursorContext | null")]
 pub fn cursor_context(text: &str, line: u32, character: u32) -> Js {
     out(&core::cursor_context(text, line, character))
 }
