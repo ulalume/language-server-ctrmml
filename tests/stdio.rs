@@ -307,6 +307,53 @@ fn commands_report_to_the_user() {
 }
 
 #[test]
+fn open_menus_leave_the_server_answering() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    std::fs::write(server.path("song.mml"), "A c\n").expect("write song");
+    let document = server.open("song.mml", "A c\n");
+    for _ in 0..6 {
+        server.command("ctrmml.mdslinkMenu", json!([document["uri"]]));
+    }
+    let position = json!({ "line": 0, "character": 2 });
+    server.request(
+        "textDocument/hover",
+        json!({ "textDocument": document, "position": position }),
+    );
+
+    let menu = server.wait(|message| message["method"] == "window/showMessageRequest");
+    let choice = &menu["params"]["actions"][0];
+    server.send(json!({ "jsonrpc": "2.0", "id": menu["id"], "result": choice }));
+    let message = server.wait(|message| message["method"] == "window/showMessage");
+    assert_eq!(message["params"]["type"], 3, "{message}");
+}
+
+#[test]
+fn linking_asks_to_save_edited_songs() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    std::fs::write(server.path("song.mml"), "A c\n").expect("write song");
+    let document = server.open("song.mml", "A c\n");
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": document["uri"], "version": 2 },
+            "contentChanges": [{ "text": "A cd\n" }],
+        }),
+    );
+    for command in ["ctrmml.mdslinkDirectory", "ctrmml.quickromFile"] {
+        server.command(command, json!([document["uri"]]));
+        let message = server.wait(|message| message["method"] == "window/showMessage");
+        let text = message["params"]["message"].as_str().expect("message");
+        assert!(text.ends_with("save first: song.mml"), "{text}");
+    }
+
+    std::fs::write(server.path("song.mml"), "A cd\n").expect("save song");
+    server.notify("textDocument/didSave", json!({ "textDocument": document }));
+    server.command("ctrmml.quickromFile", json!([document["uri"]]));
+    let message = server.wait(|message| message["method"] == "window/showMessage");
+    assert_eq!(message["params"]["type"], 3, "{message}");
+}
+
+#[test]
 fn a_fill_measure_action_gets_its_edit_on_resolve() {
     let resolve = json!({ "textDocument": { "codeAction": {
         "dataSupport": true, "resolveSupport": { "properties": ["edit"] },

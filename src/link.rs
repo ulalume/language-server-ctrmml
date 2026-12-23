@@ -1,11 +1,12 @@
 //! `ctrmml-cmd mdslink` and `quickrom`: link one file, the files of a
 //! directory, or the inputs listed in `mdslink.json` / `quickrom.json`.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, OpenDocument};
 use crate::ctrmml_cmd::{expect_success, run_ctrmml_cmd};
 use crate::utils::{has_extension, uri_to_path};
 
@@ -100,6 +101,13 @@ impl Backend {
         let job = tokio::task::spawn_blocking(move || plan(tool, source, &path, &roots))
             .await
             .map_err(|e| format!("{name} failed: {e}"))??;
+        let unsaved = self.unsaved(&job.inputs).await;
+        if !unsaved.is_empty() {
+            return Err(format!(
+                "{name} reads saved files; save first: {}",
+                unsaved.join(", ")
+            ));
+        }
 
         let cmd_path = self.command_path().await?;
         let output = run_ctrmml_cmd(&cmd_path, name, None, |cmd| {
@@ -128,6 +136,37 @@ impl Backend {
         }
         Ok(message)
     }
+
+    /// The `inputs` open with edits that are not in their files.
+    async fn unsaved(&self, inputs: &[PathBuf]) -> Vec<String> {
+        let inputs: Vec<PathBuf> = inputs.iter().map(|input| canonical(input)).collect();
+        let mut unsaved = Vec::new();
+        for (uri, document) in self.docs.read().await.iter() {
+            let Some(path) = uri_to_path(uri) else {
+                continue;
+            };
+            if inputs.contains(&canonical(&path)) && !is_saved(&path, document) {
+                unsaved.push(relative_path_display(&path, &self.session().roots));
+            }
+        }
+        unsaved.sort();
+        unsaved
+    }
+}
+
+/// Whether the file at `path` holds the document's text. Line endings and
+/// a byte order mark may differ. A file that is not UTF-8 cannot be
+/// compared, so an edit since the last save decides.
+fn is_saved(path: &Path, document: &OpenDocument) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let file = String::from_utf8_lossy(&bytes);
+    let same = file
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .eq(document.text.lines());
+    same || (matches!(file, Cow::Owned(_)) && !document.edited)
 }
 
 fn plan(
@@ -216,18 +255,17 @@ fn directory_has_inputs(dir: &Path) -> bool {
 }
 
 /// The tool's config file in `start_dir` or the nearest directory above
-/// it, stopping at `limit`.
-fn find_config(tool: LinkTool, start_dir: &Path, limit: Option<&Path>) -> Option<PathBuf> {
-    for dir in start_dir.ancestors() {
-        let candidate = dir.join(tool.config_name());
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        if limit == Some(dir) {
-            break;
-        }
-    }
-    None
+/// it within `root`.
+fn find_config(tool: LinkTool, start_dir: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    let root = root.map(canonical);
+    start_dir
+        .ancestors()
+        .take_while(|dir| {
+            root.as_ref()
+                .is_none_or(|root| canonical(dir).starts_with(root))
+        })
+        .map(|dir| dir.join(tool.config_name()))
+        .find(|candidate| candidate.is_file())
 }
 
 fn read_config(tool: LinkTool, config_path: &Path) -> Result<LinkJob, String> {
@@ -248,10 +286,14 @@ fn read_config(tool: LinkTool, config_path: &Path) -> Result<LinkJob, String> {
     })
 }
 
+/// `path` with symlinks resolved, if it exists.
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The deepest workspace root containing `path`, compared after resolving
 /// symlinks.
 pub(crate) fn workspace_root(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> {
-    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let path = canonical(path);
     roots
         .iter()
@@ -262,8 +304,11 @@ pub(crate) fn workspace_root(path: &Path, roots: &[PathBuf]) -> Option<PathBuf> 
 
 /// `path` relative to its workspace root, or in full outside any root.
 pub(crate) fn relative_path_display(path: &Path, roots: &[PathBuf]) -> String {
+    let within = |path: &Path, root: &Path| path.strip_prefix(root).ok().map(Path::to_path_buf);
     workspace_root(path, roots)
-        .and_then(|root| pathdiff::diff_paths(path, root))
+        .and_then(|root| {
+            within(path, &root).or_else(|| within(&canonical(path), &canonical(&root)))
+        })
         .unwrap_or_else(|| path.to_path_buf())
         .to_string_lossy()
         .into_owned()
@@ -355,5 +400,54 @@ mod tests {
             relative_path_display(Path::new("/elsewhere/a.vgm"), &roots),
             "/elsewhere/a.vgm"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_root_is_the_folder_it_points_at() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let outer = dir.path().canonicalize().expect("canonical temp dir");
+        std::fs::create_dir_all(outer.join("ws/songs")).expect("create workspace");
+        std::fs::write(outer.join("mdslink.json"), r#"{"inputs":["x.mml"]}"#).expect("config");
+        std::fs::write(outer.join("ws/songs/a.mml"), "").expect("song");
+        std::os::unix::fs::symlink(outer.join("ws"), outer.join("link")).expect("symlink");
+        let (real, linked) = (outer.join("ws"), outer.join("link"));
+
+        for (root, opened) in [(&real, &linked), (&linked, &real), (&linked, &linked)] {
+            let song = opened.join("songs/a.mml");
+            let roots = std::slice::from_ref(root);
+            let missing = plan(LinkTool::Mdslink, LinkSource::Config, &song, roots)
+                .expect_err("the config is above the workspace");
+            assert!(missing.starts_with("mdslink.json not found"), "{missing}");
+            assert_eq!(relative_path_display(&song, roots), "songs/a.mml");
+        }
+    }
+
+    #[test]
+    fn a_document_is_saved_when_its_file_has_the_same_lines() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.mml");
+        let saved = |file: &[u8], text: &str, edited: bool| {
+            std::fs::write(&path, file).expect("write file");
+            let text = text.to_string();
+            is_saved(&path, &OpenDocument { text, edited })
+        };
+        assert!(saved(b"A c\nB d\n", "A c\nB d\n", true));
+        assert!(saved(b"\xef\xbb\xbfA c\r\nB d\r\n", "A c\nB d\n", true));
+        assert!(!saved(b"A c\n", "A cd\n", false));
+
+        let shift_jis = b"#title \x83\x65\n";
+        assert!(saved(shift_jis, "#title \u{30c6}\n", false));
+        assert!(!saved(shift_jis, "#title \u{30c6}\u{30c6}\n", true));
+
+        std::fs::remove_file(&path).expect("remove file");
+        let text = "A c\n".to_string();
+        assert!(!is_saved(
+            &path,
+            &OpenDocument {
+                text,
+                edited: false
+            }
+        ));
     }
 }
