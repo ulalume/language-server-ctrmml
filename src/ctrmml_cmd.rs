@@ -195,6 +195,8 @@ fn newest_cached_binary(base: &Path, bin_name: &str) -> Option<PathBuf> {
     fs::read_dir(base)
         .ok()?
         .flatten()
+        // v0.9.0 and older leave `.install-*` when interrupted.
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .map(|entry| entry.path().join(bin_name))
         .filter(|candidate| candidate.is_file())
         .max_by_key(|candidate| {
@@ -238,6 +240,9 @@ mod tests {
         let base = tempfile::tempdir().expect("temp dir");
         let bin_path = base.path().join("ctrmml-cmd-v0").join("ctrmml-cmd");
 
+        let unfinished = base.path().join(".install-1");
+        fs::create_dir(&unfinished).expect("staging dir");
+        fs::write(unfinished.join("ctrmml-cmd"), b"b").expect("partial binary");
         assert!(install(&archive("README"), &bin_path).is_err());
         assert_eq!(newest_cached_binary(base.path(), "ctrmml-cmd"), None);
 
