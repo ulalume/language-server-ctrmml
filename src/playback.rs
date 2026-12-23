@@ -1,4 +1,5 @@
 use std::process::Stdio;
+use std::sync::atomic::Ordering;
 
 use ctrmml_lang_core::{utf16_character_to_byte_offset, PlaybackPosition};
 use serde::Deserialize;
@@ -43,9 +44,13 @@ impl Backend {
         start: Option<(u32, u32)>,
         live: bool,
     ) -> Result<(), String> {
+        let seq = self.playback_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let cmd_path = self.command_path().await?;
         let path = uri_to_path(&uri).ok_or("invalid file uri")?;
         let mut slot = self.playback.lock().await;
+        if self.playback_seq.load(Ordering::SeqCst) != seq {
+            return Ok(());
+        }
         self.stop(&mut slot).await;
 
         let mut cmd = Command::new(&cmd_path);
@@ -150,6 +155,7 @@ impl Backend {
     }
 
     pub(crate) async fn stop_playback(&self) {
+        self.playback_seq.fetch_add(1, Ordering::SeqCst);
         self.stop(&mut *self.playback.lock().await).await;
     }
 

@@ -16,21 +16,22 @@ pub(crate) const CTRMML_CMD_VERSION: &str = "v0.0.70";
 /// A download that makes no progress for this long fails.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Resolve the command to run, in order: the configured path,
-/// `CTRMML_CMD_PATH`, `ctrmml-cmd` on PATH, then the pinned release
-/// (downloaded into the cache on first use).
+/// Resolve the command to run: the configured path, and nothing else if
+/// there is one. Otherwise, in order: `CTRMML_CMD_PATH`, `ctrmml-cmd` on
+/// PATH, then the pinned release (downloaded into the cache on first use).
 pub(crate) async fn resolve_command_path(config_path: Option<String>) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
-        [
-            config_path,
-            env::var("CTRMML_CMD_PATH").ok(),
-            Some(CTRMML_CMD_NAME.to_string()),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|command| which::which(command).ok())
-        .map_or_else(download_ctrmml_cmd, Ok)
-        .map(|path| path.to_string_lossy().into_owned())
+        let path = match config_path {
+            Some(path) => which::which(&path)
+                .map_err(|e| format!("cannot run the configured command_path `{path}`: {e}"))?,
+            None => env::var("CTRMML_CMD_PATH")
+                .ok()
+                .into_iter()
+                .chain([CTRMML_CMD_NAME.to_string()])
+                .find_map(|command| which::which(command).ok())
+                .map_or_else(download_ctrmml_cmd, Ok)?,
+        };
+        Ok(path.to_string_lossy().into_owned())
     })
     .await
     .map_err(|e| format!("failed to look up {CTRMML_CMD_NAME}: {e}"))?
@@ -245,5 +246,15 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o755);
         }
+    }
+
+    #[tokio::test]
+    async fn a_configured_path_is_the_only_one_tried() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let missing = dir.path().join("ctrmml-cmd").to_string_lossy().into_owned();
+        let error = resolve_command_path(Some(missing.clone()))
+            .await
+            .expect_err("nothing is there");
+        assert!(error.contains(&missing), "{error}");
     }
 }

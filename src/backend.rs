@@ -35,11 +35,17 @@ struct CommandPath {
     resolved: Arc<OnceCell<String>>,
 }
 
+pub(crate) struct OpenDocument {
+    pub(crate) text: String,
+    /// Whether it changed since it was opened or saved.
+    pub(crate) edited: bool,
+}
+
 /// Server state. Cloning shares it, so handlers can hand work to tasks.
 #[derive(Clone)]
 pub(crate) struct Backend {
     pub(crate) client: Client,
-    pub(crate) docs: Arc<RwLock<HashMap<String, String>>>,
+    pub(crate) docs: Arc<RwLock<HashMap<String, OpenDocument>>>,
     session: Arc<OnceLock<Session>>,
     settings: Arc<std::sync::RwLock<Settings>>,
     /// Counts configuration changes, so a slow read cannot overwrite a newer one.
@@ -50,7 +56,11 @@ pub(crate) struct Backend {
     pub(crate) diagnostics: Arc<Diagnostics>,
     /// The latest check scheduled for each document.
     pub(crate) checks: Arc<std::sync::Mutex<HashMap<String, AbortHandle>>>,
+    /// Why the last check could not run.
+    pub(crate) check_failure: Arc<Mutex<Option<String>>>,
     pub(crate) playback: Arc<Mutex<Option<Playback>>>,
+    /// Counts requests to play or stop, so only the last one takes effect.
+    pub(crate) playback_seq: Arc<AtomicU64>,
     pub(crate) last_doc: Arc<RwLock<Option<String>>>,
 }
 
@@ -67,7 +77,9 @@ impl Backend {
             workspace_files: Arc::default(),
             fm_patches: Arc::default(),
             checks: Arc::default(),
+            check_failure: Arc::default(),
             playback: Arc::default(),
+            playback_seq: Arc::default(),
             last_doc: Arc::default(),
         }
     }
@@ -97,13 +109,15 @@ impl Backend {
         last_doc.ok_or_else(|| "no active document".to_string())
     }
 
-    pub(crate) async fn set_open_text(&self, uri: &str, text: String) {
-        self.docs.write().await.insert(uri.to_string(), text);
+    pub(crate) async fn set_open_text(&self, uri: &str, text: String, edited: bool) {
+        let document = OpenDocument { text, edited };
+        self.docs.write().await.insert(uri.to_string(), document);
         *self.last_doc.write().await = Some(uri.to_string());
     }
 
     pub(crate) async fn open_text(&self, uri: &str) -> Option<String> {
-        self.docs.read().await.get(uri).cloned()
+        let docs = self.docs.read().await;
+        docs.get(uri).map(|document| document.text.clone())
     }
 
     /// The text of an open `.mml` document.

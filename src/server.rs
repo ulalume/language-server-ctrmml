@@ -160,7 +160,8 @@ impl LanguageServer for Backend {
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let uri = params.text_document.uri.to_string();
-        self.set_open_text(&uri, params.text_document.text).await;
+        self.set_open_text(&uri, params.text_document.text, false)
+            .await;
         self.schedule_check(uri, Duration::ZERO);
     }
 
@@ -168,13 +169,17 @@ impl LanguageServer for Backend {
         let uri = params.text_document.uri.to_string();
         if let Some(change) = params.content_changes.into_iter().last() {
             self.push_playback_update(&uri, &change.text).await;
-            self.set_open_text(&uri, change.text).await;
+            self.set_open_text(&uri, change.text, true).await;
         }
         self.schedule_check(uri, CHECK_DEBOUNCE);
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
-        self.schedule_check(params.text_document.uri.to_string(), Duration::ZERO);
+        let uri = params.text_document.uri.to_string();
+        if let Some(document) = self.docs.write().await.get_mut(&uri) {
+            document.edited = false;
+        }
+        self.schedule_check(uri, Duration::ZERO);
     }
 
     /// Forget the document and its check results. A playback started from
@@ -308,7 +313,7 @@ impl LanguageServer for Backend {
     }
 
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
-        Ok(self.execute(&params.command, &params.arguments).await)
+        Ok(self.execute(params.command, params.arguments).await)
     }
 
     async fn shutdown(&self) -> Result<()> {

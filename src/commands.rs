@@ -105,14 +105,25 @@ fn link_command(command: &str) -> Option<(LinkTool, Option<LinkSource>)> {
 impl Backend {
     /// Run a command and tell the user what it did. Only
     /// `ctrmml.patchFormats` has a result.
-    pub(crate) async fn execute(&self, command: &str, args: &[Value]) -> Option<Value> {
+    pub(crate) async fn execute(&self, command: String, args: Vec<Value>) -> Option<Value> {
         if command == CMD_PATCH_FORMATS {
             return Some(json!(ym2612_format::formats()));
         }
-        match self.run_command(command, args).await {
-            Ok(Some(message)) => self.client.show_message(MessageType::INFO, message).await,
-            Ok(None) => {}
-            Err(message) => self.client.show_message(MessageType::ERROR, message).await,
+        let asks_user = matches!(link_command(&command), Some((_, None)));
+        let this = self.clone();
+        let run = async move {
+            let (kind, message) = match this.run_command(&command, &args).await {
+                Ok(Some(message)) => (MessageType::INFO, message),
+                Ok(None) => return,
+                Err(message) => (MessageType::ERROR, message),
+            };
+            this.client.show_message(kind, message).await;
+        };
+        if asks_user {
+            // Few requests run at a time, so none may wait for the user.
+            tokio::spawn(run);
+        } else {
+            run.await;
         }
         None
     }
