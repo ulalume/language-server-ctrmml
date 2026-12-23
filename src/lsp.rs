@@ -26,8 +26,7 @@ use std::time::Duration;
 use crate::backend::{Backend, Session};
 use crate::check::CHECK_DEBOUNCE;
 use crate::config::initialization;
-use crate::diagnostics::publish_check_diagnostics;
-use crate::export::ExportFormat;
+use crate::convert::lsp_range;
 use crate::fill_measure::{
     fetch_cursor_tick, fill_measure_action, fill_measure_edit, name_by_edit, FillMeasureTarget,
 };
@@ -231,7 +230,7 @@ impl LanguageServer for Backend {
                 *last_doc = None;
             }
         }
-        publish_check_diagnostics(&self.client, &self.diagnostics, &uri, Vec::new()).await;
+        self.diagnostics.set_check(&uri, Vec::new(), || true).await;
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
@@ -282,7 +281,7 @@ impl LanguageServer for Backend {
         };
         Ok(Some(GotoDefinitionResponse::Scalar(Location {
             uri: params.text_document_position_params.text_document.uri,
-            range: core_edit_range(range),
+            range: lsp_range(range),
         })))
     }
 
@@ -496,6 +495,7 @@ impl LanguageServer for Backend {
     }
 
     async fn shutdown(&self) -> Result<()> {
+        self.stop_playback().await;
         Ok(())
     }
 }
@@ -514,23 +514,25 @@ impl Backend {
         match command {
             CMD_PLAY => {
                 let uri = self.resolve_uri_arg(args).await?;
-                self.start_playback(uri, None).await?;
+                let text = self.require_text(&uri).await?;
+                self.play(uri, text, None, true).await?;
             }
             CMD_PLAY_FROM_CURSOR => {
                 let uri = self.resolve_uri_arg(args).await?;
                 let line = args.get(1).and_then(Value::as_u64).unwrap_or(0) as u32;
                 let character = args.get(2).and_then(Value::as_u64).unwrap_or(0) as u32;
-                self.start_playback(uri, Some((line, character))).await?;
+                let text = self.require_text(&uri).await?;
+                self.play(uri, text, Some((line, character)), true).await?;
             }
             CMD_STOP => self.stop_playback().await,
             CMD_EXPORT_VGM | CMD_EXPORT_WAV => {
                 let format = if command == CMD_EXPORT_VGM {
-                    ExportFormat::Vgm
+                    "vgm"
                 } else {
-                    ExportFormat::Wav
+                    "wav"
                 };
                 let uri = self.resolve_uri_arg(args).await?;
-                let path = self.run_export(uri, format).await?;
+                let path = self.run_export(&uri, format).await?;
                 let display = relative_path_display(&path, &self.session().roots);
                 return Ok(Some(format!("exported {display}")));
             }
@@ -551,7 +553,7 @@ impl Backend {
                 let uri = self.resolve_uri_arg(args).await?;
                 let (text, block) = self.patch_block(&uri, &patch, "previewPatch").await?;
                 let preview = build_preview_mml(&text, &block, &patch.target);
-                self.start_playback_with_text(uri, preview, None).await?;
+                self.play(uri, preview, None, false).await?;
             }
             CMD_SAVE_PATCH => {
                 // The client picks the target file and may name its format.
@@ -733,14 +735,14 @@ fn core_completion_response(list: CoreCompletionList, supports_as_is: bool) -> C
 
 fn core_completion_item(item: CoreItem, supports_as_is: bool) -> CompletionItem {
     let edit = TextEdit {
-        range: core_edit_range(item.edit_range),
+        range: lsp_range(item.edit_range),
         new_text: item.insert.text.clone(),
     };
     let additional_text_edits = (!item.additional_edits.is_empty()).then(|| {
         item.additional_edits
             .into_iter()
             .map(|edit| TextEdit {
-                range: core_edit_range(edit.range),
+                range: lsp_range(edit.range),
                 new_text: edit.new_text,
             })
             .collect()
@@ -791,13 +793,6 @@ fn core_completion_kind(kind: CoreItemKind) -> CompletionItemKind {
     }
 }
 
-fn core_edit_range(range: EditRange) -> Range {
-    Range {
-        start: Position::new(range.start.line, range.start.character),
-        end: Position::new(range.end.line, range.end.character),
-    }
-}
-
 #[allow(deprecated)]
 fn lsp_document_symbol(symbol: ctrmml_lang_core::DocumentSymbol) -> DocumentSymbol {
     DocumentSymbol {
@@ -811,8 +806,8 @@ fn lsp_document_symbol(symbol: ctrmml_lang_core::DocumentSymbol) -> DocumentSymb
         },
         tags: None,
         deprecated: None,
-        range: core_edit_range(symbol.range),
-        selection_range: core_edit_range(symbol.selection_range),
+        range: lsp_range(symbol.range),
+        selection_range: lsp_range(symbol.selection_range),
         children: None,
     }
 }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command as TokioCommand;
+use tokio::process::Command;
 
 const CTRMML_CMD_REPO: &str = "ulalume/ctrmml-cmd";
 pub(crate) const CTRMML_CMD_NAME: &str = "ctrmml-cmd";
@@ -19,9 +19,7 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 /// Resolve the command to run, in order: the configured path,
 /// `CTRMML_CMD_PATH`, `ctrmml-cmd` on PATH, then the pinned release
 /// (downloaded into the cache on first use).
-pub(crate) async fn resolve_command_path(
-    config_path: Option<String>,
-) -> std::result::Result<String, String> {
+pub(crate) async fn resolve_command_path(config_path: Option<String>) -> Result<String, String> {
     tokio::task::spawn_blocking(move || {
         [
             config_path,
@@ -38,70 +36,53 @@ pub(crate) async fn resolve_command_path(
     .map_err(|e| format!("failed to look up {CTRMML_CMD_NAME}: {e}"))?
 }
 
-pub(crate) async fn run_ctrmml_cmd<F>(
+/// Run a subcommand with the arguments `configure` adds and `stdin_text`
+/// on its stdin.
+pub(crate) async fn run_ctrmml_cmd(
     cmd_path: &str,
-    context: &str,
+    subcommand: &str,
     stdin_text: Option<&str>,
-    configure: F,
-) -> std::result::Result<Output, String>
-where
-    F: FnOnce(&mut TokioCommand),
-{
-    let mut cmd = TokioCommand::new(cmd_path);
+    configure: impl FnOnce(&mut Command),
+) -> Result<Output, String> {
+    let mut cmd = Command::new(cmd_path);
+    cmd.arg(subcommand);
     configure(&mut cmd);
     if stdin_text.is_some() {
         cmd.stdin(Stdio::piped());
     }
-    cmd.stdout(Stdio::piped());
-    cmd.stderr(Stdio::piped());
-    cmd.kill_on_drop(true);
-
+    let failed = |e| format!("failed to run {CTRMML_CMD_NAME} {subcommand}: {e}");
     let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
-        .map_err(|e| format!("failed to run ctrmml-cmd {context}: {e}"))?;
-
-    if let Some(text) = stdin_text {
-        write_stdin(&mut child, text).await?;
+        .map_err(failed)?;
+    if let (Some(text), Some(mut stdin)) = (stdin_text, child.stdin.take()) {
+        // A child that exits without reading its input says why itself.
+        let _ = stdin.write_all(text.as_bytes()).await;
     }
-
-    child
-        .wait_with_output()
-        .await
-        .map_err(|e| format!("failed to run ctrmml-cmd {context}: {e}"))
+    child.wait_with_output().await.map_err(failed)
 }
 
+/// What the command printed: its stderr, or its stdout if that is empty.
 pub(crate) fn output_message(output: &Output) -> Option<String> {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let message = if !stderr.trim().is_empty() {
-        stderr
-    } else {
-        stdout
-    };
-    let message = message.trim();
-    if message.is_empty() {
-        None
-    } else {
-        Some(message.to_string())
-    }
+    [&output.stderr, &output.stdout]
+        .map(|printed| String::from_utf8_lossy(printed).trim().to_string())
+        .into_iter()
+        .find(|message| !message.is_empty())
 }
 
-async fn write_stdin(
-    child: &mut tokio::process::Child,
-    text: &str,
-) -> std::result::Result<(), String> {
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .await
-            .map_err(|e| format!("failed to write ctrmml-cmd stdin: {e}"))?;
+/// `Err` with what the command printed if it failed.
+pub(crate) fn expect_success(output: &Output, subcommand: &str) -> Result<(), String> {
+    if output.status.success() {
+        return Ok(());
     }
-    Ok(())
+    Err(output_message(output).unwrap_or_else(|| format!("{CTRMML_CMD_NAME} {subcommand} failed")))
 }
 
 /// The pinned release from the cache, downloading it first if needed. A
 /// failed download falls back to the newest cached release.
-fn download_ctrmml_cmd() -> std::result::Result<PathBuf, String> {
+fn download_ctrmml_cmd() -> Result<PathBuf, String> {
     let base = dirs::cache_dir()
         .unwrap_or_else(env::temp_dir)
         .join(CTRMML_CMD_NAME);
@@ -136,7 +117,7 @@ fn download_ctrmml_cmd() -> std::result::Result<PathBuf, String> {
 }
 
 #[allow(deprecated)] // `ring` builds for every release target without extra tools.
-fn fetch(asset_name: &str) -> std::result::Result<Vec<u8>, ureq::Error> {
+fn fetch(asset_name: &str) -> Result<Vec<u8>, ureq::Error> {
     let tls = ureq::tls::TlsConfig::builder()
         .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .build();

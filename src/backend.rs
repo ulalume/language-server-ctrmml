@@ -6,14 +6,14 @@ use std::{
 
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell, RwLock};
+use tokio::task::AbortHandle;
 use tower_lsp::Client;
 
 use ctrmml_lang_core::completion::CompletionSettings;
 
-use crate::check::CheckQueue;
 use crate::config::{Initialization, Settings};
 use crate::ctrmml_cmd::resolve_command_path;
-use crate::diagnostics::DiagnosticStoreHandle;
+use crate::diagnostics::Diagnostics;
 use crate::fm_completion::FmPatchCache;
 use crate::playback::Playback;
 use crate::utils::read_file_text;
@@ -49,16 +49,17 @@ pub(crate) struct Backend {
     command_path: Arc<std::sync::Mutex<CommandPath>>,
     pub(crate) workspace_files: Arc<WorkspaceFiles>,
     pub(crate) fm_patches: Arc<FmPatchCache>,
-    pub(crate) diagnostics: DiagnosticStoreHandle,
-    pub(crate) checks: Arc<std::sync::Mutex<CheckQueue>>,
+    pub(crate) diagnostics: Arc<Diagnostics>,
+    /// The latest check scheduled for each document.
+    pub(crate) checks: Arc<std::sync::Mutex<HashMap<String, AbortHandle>>>,
     pub(crate) playback: Arc<Mutex<Option<Playback>>>,
-    pub(crate) playback_seq: Arc<AtomicU64>,
     pub(crate) last_doc: Arc<RwLock<Option<String>>>,
 }
 
 impl Backend {
     pub(crate) fn new(client: Client) -> Self {
         Self {
+            diagnostics: Arc::new(Diagnostics::new(client.clone())),
             client,
             docs: Arc::default(),
             session: Arc::default(),
@@ -67,10 +68,8 @@ impl Backend {
             command_path: Arc::default(),
             workspace_files: Arc::default(),
             fm_patches: Arc::default(),
-            diagnostics: Arc::default(),
             checks: Arc::default(),
             playback: Arc::default(),
-            playback_seq: Arc::default(),
             last_doc: Arc::default(),
         }
     }
@@ -100,10 +99,7 @@ impl Backend {
         *self.settings.write().expect("settings lock") = settings;
     }
 
-    pub(crate) async fn resolve_uri_arg(
-        &self,
-        args: &[Value],
-    ) -> std::result::Result<String, String> {
+    pub(crate) async fn resolve_uri_arg(&self, args: &[Value]) -> Result<String, String> {
         if let Some(Value::String(uri)) = args.first() {
             return Ok(uri.clone());
         }
@@ -125,10 +121,16 @@ impl Backend {
             .flatten()
     }
 
+    pub(crate) async fn require_text(&self, uri: &str) -> Result<String, String> {
+        self.document_text(uri)
+            .await
+            .ok_or_else(|| "failed to read mml text".to_string())
+    }
+
     /// The `ctrmml-cmd` to run, resolved once per configured path.
     /// Resolution runs in its own task, so a cancelled caller does not
     /// abort a download.
-    pub(crate) async fn command_path(&self) -> std::result::Result<String, String> {
+    pub(crate) async fn command_path(&self) -> Result<String, String> {
         let config_path = self.settings().command_path;
         let cell = {
             let mut current = self.command_path.lock().expect("command path lock");

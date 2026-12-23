@@ -38,7 +38,7 @@ pub(crate) async fn fetch_cursor_tick(
     let path = uri_to_path(uri.as_ref());
     let col = utf16_character_to_byte_offset(line_at(doc_text, line_zero_based), character);
     let output = run_ctrmml_cmd(cmd_path, "find-cursor-tick", Some(doc_text), |cmd| {
-        cmd.arg("find-cursor-tick").arg("--stdin");
+        cmd.arg("--stdin");
         if let Some(p) = path.as_deref() {
             cmd.arg("--path").arg(p);
         }

@@ -2,6 +2,7 @@ mod backend;
 mod check;
 mod completion;
 mod config;
+mod convert;
 mod ctrmml_cmd;
 mod diagnostics;
 mod export;

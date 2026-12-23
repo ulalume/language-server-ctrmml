@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::diagnostics::lsp_range;
+use crate::convert::lsp_range;
 use ctrmml_lang_core::{transpose_selection, Direction, EditRange, Pos};
 use serde_json::{json, Value};
 use tower_lsp::lsp_types::{

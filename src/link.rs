@@ -7,7 +7,7 @@ use serde::Deserialize;
 use tokio::process::Command as TokioCommand;
 
 use crate::backend::Backend;
-use crate::ctrmml_cmd::{output_message, run_ctrmml_cmd};
+use crate::ctrmml_cmd::{expect_success, run_ctrmml_cmd};
 use crate::utils::uri_to_path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,7 +133,7 @@ impl Backend {
         tool: LinkTool,
         source: LinkSource,
         uri: &str,
-    ) -> std::result::Result<String, String> {
+    ) -> Result<String, String> {
         let path = uri_to_path(uri).ok_or_else(|| "invalid file uri".to_string())?;
         let roots = self.session().roots.clone();
         let plan_roots = roots.clone();
@@ -143,15 +143,11 @@ impl Backend {
 
         let cmd_path = self.command_path().await?;
         let output = run_ctrmml_cmd(&cmd_path, tool.name(), None, |cmd| {
-            cmd.arg(tool.name());
             job.outputs.add_args(cmd);
             cmd.args(&job.inputs);
         })
         .await?;
-        if !output.status.success() {
-            return Err(output_message(&output)
-                .unwrap_or_else(|| format!("ctrmml-cmd {} failed", tool.name())));
-        }
+        expect_success(&output, tool.name())?;
 
         let mut message = job.outputs.report(&roots);
         if let Some(warning) = job.warning {
@@ -167,7 +163,7 @@ fn plan(
     source: LinkSource,
     path: &Path,
     roots: &[PathBuf],
-) -> std::result::Result<LinkJob, String> {
+) -> Result<LinkJob, String> {
     match source {
         LinkSource::File => {
             let dir = path
@@ -215,7 +211,7 @@ fn plan(
 }
 
 /// `path` itself when it is a directory, else its parent.
-fn containing_dir(path: &Path) -> std::result::Result<PathBuf, String> {
+fn containing_dir(path: &Path) -> Result<PathBuf, String> {
     if path.is_dir() {
         return Ok(path.to_path_buf());
     }
@@ -226,10 +222,7 @@ fn containing_dir(path: &Path) -> std::result::Result<PathBuf, String> {
 
 /// The `.mml` / `.mds` files directly in `dir`, sorted, and a warning
 /// naming subdirectories whose inputs are left out.
-fn directory_inputs(
-    tool: LinkTool,
-    dir: &Path,
-) -> std::result::Result<(Vec<PathBuf>, Option<String>), String> {
+fn directory_inputs(tool: LinkTool, dir: &Path) -> Result<(Vec<PathBuf>, Option<String>), String> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("failed to read directory {}: {e}", dir.display()))?;
     let mut inputs = Vec::new();
@@ -293,7 +286,7 @@ fn find_config(tool: LinkTool, start_dir: &Path, limit: Option<&Path>) -> Option
     }
 }
 
-fn read_config(tool: LinkTool, config_path: &Path) -> std::result::Result<LinkJob, String> {
+fn read_config(tool: LinkTool, config_path: &Path) -> Result<LinkJob, String> {
     let text = std::fs::read_to_string(config_path)
         .map_err(|e| format!("failed to read {}: {e}", config_path.display()))?;
     let config: LinkConfig = serde_json::from_str(&text)
