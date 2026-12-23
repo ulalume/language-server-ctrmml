@@ -12,7 +12,7 @@ use tokio::process::Command;
 const CTRMML_CMD_REPO: &str = "ulalume/ctrmml-cmd";
 pub(crate) const CTRMML_CMD_NAME: &str = "ctrmml-cmd";
 /// The ctrmml-cmd release downloaded when none is configured or on PATH.
-pub(crate) const CTRMML_CMD_VERSION: &str = "v0.0.70";
+pub(crate) const CTRMML_CMD_VERSION: &str = "v0.0.71";
 /// A download that makes no progress for this long fails.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
