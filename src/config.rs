@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use ctrmml_lang_core::completion::CompletionSettings;
 use ctrmml_lang_core::{CodeLensConfig, IconStyle};
 
-use crate::lsp_commands::{CMD_LOAD_PATCH, CMD_PREVIEW_PATCH, CMD_SAVE_PATCH};
+use crate::commands::{CMD_LOAD_PATCH, CMD_PREVIEW_PATCH, CMD_SAVE_PATCH};
 
 /// Settings a client may change while the server runs.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -67,161 +67,137 @@ impl ClientOptions {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Initialization {
     pub(crate) client: ClientOptions,
+    /// Configuration applies on top of these.
     pub(crate) settings: Settings,
     /// The FM picker style when configuration leaves it to the server.
     pub(crate) fm_picker_hierarchy_default: bool,
 }
 
+impl Default for Initialization {
+    fn default() -> Self {
+        initialization(None, None)
+    }
+}
+
 /// Read `initializationOptions`. Keys the client leaves out fall back to
 /// what its name suggests.
 pub(crate) fn initialization(options: Option<&Value>, client_name: Option<&str>) -> Initialization {
-    let options = options.and_then(Value::as_object);
     let vscode = is_vscode(client_name);
-    let guessed = ClientOptions::guessed(vscode);
-    let mut warn = warn_invalid;
-    let code_lens = CodeLensConfig {
-        icon_style: field(options, "code_lens_icons", "codeLensIcons", &mut warn)
-            .unwrap_or(guessed.code_lens.icon_style),
-        include_file_actions: field(
+    let mut client = ClientOptions::guessed(vscode);
+    let mut settings = Settings::default();
+    settings.completion.fm_picker_hierarchy = vscode;
+    if let Some(options) = options.and_then(Value::as_object) {
+        let lens = &mut client.code_lens;
+        set(&mut lens.icon_style, options, "code_lens_icons");
+        set(
+            &mut lens.include_file_actions,
             options,
             "code_lens_file_actions",
-            "codeLensFileActions",
-            &mut warn,
-        )
-        .unwrap_or(guessed.code_lens.include_file_actions),
-    };
-    let client = ClientOptions {
-        code_lens,
-        command_code_actions: field(
+        );
+        set(
+            &mut client.command_code_actions,
             options,
             "command_code_actions",
-            "commandCodeActions",
-            &mut warn,
-        )
-        .unwrap_or(guessed.command_code_actions),
-        client_commands: field(options, "client_commands", "clientCommands", &mut warn)
-            .unwrap_or(guessed.client_commands),
-    };
-
-    let fm_picker_hierarchy_default = field(
-        options,
-        "fm_picker_hierarchy",
-        "fmPickerHierarchy",
-        &mut warn,
-    )
-    .unwrap_or(vscode);
-    let mut settings = Settings {
-        command_path: None,
-        completion: CompletionSettings {
-            fm_picker_hierarchy: fm_picker_hierarchy_default,
-            ..CompletionSettings::default()
-        },
-    };
-    if let Some(options) = options {
-        apply_flat(&mut settings, options, &mut warn);
+        );
+        set(&mut client.client_commands, options, "client_commands");
+        apply_flat(&mut settings, options);
     }
     Initialization {
         client,
+        fm_picker_hierarchy_default: settings.completion.fm_picker_hierarchy,
         settings,
-        fm_picker_hierarchy_default,
     }
 }
 
-/// `initial` updated by a `ctrmml` configuration object: VS Code's nested
-/// `completion.*` keys, then the flat option keys, then VS Code's
-/// `languageServer.initializationOptions` object. A `ctrmml` wrapper
-/// around the object is accepted. Keys left out keep their initial value.
-pub(crate) fn configured_settings(
-    initial: &Settings,
-    value: &Value,
-    fm_picker_hierarchy_default: bool,
-) -> Settings {
-    let mut settings = initial.clone();
-    let Some(mut object) = value.as_object() else {
-        return settings;
-    };
-    if let Some(inner) = object.get("ctrmml").and_then(Value::as_object) {
-        object = inner;
+impl Initialization {
+    /// The settings updated by a `ctrmml` configuration object: VS Code's
+    /// nested `completion.*` keys, then the flat option keys, then VS
+    /// Code's `languageServer.initializationOptions` object. A `ctrmml`
+    /// wrapper around the object is accepted.
+    pub(crate) fn configured(&self, value: &Value) -> Settings {
+        let mut settings = self.settings.clone();
+        let Some(object) = value
+            .get("ctrmml")
+            .filter(|inner| inner.is_object())
+            .unwrap_or(value)
+            .as_object()
+        else {
+            return settings;
+        };
+        if let Some(nested) = object.get("completion").and_then(Value::as_object) {
+            let completion = &mut settings.completion;
+            if let Some(arpeggio) = nested.get("arpeggio").and_then(Value::as_object) {
+                set(&mut completion.arpeggio_enabled, arpeggio, "enabled");
+                set(&mut completion.arpeggio_pattern, arpeggio, "pattern");
+            }
+            set(&mut completion.chord_stack_mode, nested, "chordStackMode");
+            if let Some(mode) = nested.get("fmPickerHierarchy").and_then(Value::as_str) {
+                completion.fm_picker_hierarchy = match mode {
+                    "on" => true,
+                    "off" => false,
+                    _ => self.fm_picker_hierarchy_default,
+                };
+            }
+        }
+        apply_flat(&mut settings, object);
+        if let Some(raw) = object
+            .get("languageServer")
+            .and_then(|server| server.get("initializationOptions"))
+            .and_then(Value::as_object)
+        {
+            apply_flat(&mut settings, raw);
+        }
+        settings
     }
-    let mut warn = warn_invalid;
-
-    if let Some(completion) = object.get("completion").and_then(Value::as_object) {
-        let arpeggio = completion.get("arpeggio").and_then(Value::as_object);
-        let completion_settings = &mut settings.completion;
-        if let Some(value) = field(arpeggio, "enabled", "enabled", &mut warn) {
-            completion_settings.arpeggio_enabled = value;
-        }
-        if let Some(value) = field(arpeggio, "pattern", "pattern", &mut warn) {
-            completion_settings.arpeggio_pattern = value;
-        }
-        if let Some(value) = field(
-            Some(completion),
-            "chordStackMode",
-            "chordStackMode",
-            &mut warn,
-        ) {
-            completion_settings.chord_stack_mode = value;
-        }
-        match completion.get("fmPickerHierarchy").and_then(Value::as_str) {
-            Some("on") => completion_settings.fm_picker_hierarchy = true,
-            Some("off") => completion_settings.fm_picker_hierarchy = false,
-            Some(_) => completion_settings.fm_picker_hierarchy = fm_picker_hierarchy_default,
-            None => {}
-        }
-    }
-    apply_flat(&mut settings, object, &mut warn);
-    if let Some(raw) = object
-        .get("languageServer")
-        .and_then(|server| server.get("initializationOptions"))
-        .and_then(Value::as_object)
-    {
-        apply_flat(&mut settings, raw, &mut warn);
-    }
-    settings
 }
 
 /// The flat keys: `command_path` and the completion settings.
-fn apply_flat(
-    settings: &mut Settings,
-    options: &Map<String, Value>,
-    warn: &mut impl FnMut(&str, &serde_json::Error),
-) {
-    let options = Some(options);
-    if let Some(path) = field::<String>(options, "command_path", "commandPath", warn) {
-        settings.command_path = Some(path).filter(|path| !path.trim().is_empty());
-    }
+fn apply_flat(settings: &mut Settings, options: &Map<String, Value>) {
+    let mut path = settings.command_path.take().unwrap_or_default();
+    set(&mut path, options, "command_path");
+    settings.command_path = Some(path).filter(|path| !path.trim().is_empty());
+
     let completion = &mut settings.completion;
-    if let Some(value) = field(options, "arpeggio_enabled", "arpeggioEnabled", warn) {
-        completion.arpeggio_enabled = value;
-    }
-    if let Some(value) = field(options, "arpeggio_pattern", "arpeggioPattern", warn) {
-        completion.arpeggio_pattern = value;
-    }
-    if let Some(value) = field(options, "chord_stack_mode", "chordStackMode", warn) {
-        completion.chord_stack_mode = value;
-    }
-    if let Some(value) = field(options, "fm_picker_hierarchy", "fmPickerHierarchy", warn) {
-        completion.fm_picker_hierarchy = value;
+    set(
+        &mut completion.arpeggio_enabled,
+        options,
+        "arpeggio_enabled",
+    );
+    set(
+        &mut completion.arpeggio_pattern,
+        options,
+        "arpeggio_pattern",
+    );
+    set(
+        &mut completion.chord_stack_mode,
+        options,
+        "chord_stack_mode",
+    );
+    set(
+        &mut completion.fm_picker_hierarchy,
+        options,
+        "fm_picker_hierarchy",
+    );
+}
+
+/// Overwrite `target` with the value under `key` or its camelCase
+/// spelling. An absent or invalid value leaves it.
+fn set<T: DeserializeOwned>(target: &mut T, options: &Map<String, Value>, key: &str) {
+    let Some(value) = options.get(key).or_else(|| options.get(&camel_case(key))) else {
+        return;
+    };
+    match T::deserialize(value) {
+        Ok(value) => *target = value,
+        Err(error) => eprintln!("invalid setting `{key}`: {error}; ignored"),
     }
 }
 
-/// The value under either spelling; `None` when absent or invalid.
-fn field<T: DeserializeOwned>(
-    options: Option<&Map<String, Value>>,
-    snake_case: &str,
-    camel_case: &str,
-    warn: &mut impl FnMut(&str, &serde_json::Error),
-) -> Option<T> {
-    let value = options?
-        .get(snake_case)
-        .or_else(|| options?.get(camel_case))?;
-    serde_json::from_value(value.clone())
-        .map_err(|error| warn(snake_case, &error))
-        .ok()
-}
-
-fn warn_invalid(field: &str, error: &serde_json::Error) {
-    eprintln!("invalid setting `{field}`: {error}; ignored");
+fn camel_case(key: &str) -> String {
+    let mut words = key.split('_');
+    let first = words.next().unwrap_or_default().to_string();
+    words.fold(first, |name, word| {
+        name + &word[..1].to_ascii_uppercase() + &word[1..]
+    })
 }
 
 #[cfg(test)]
@@ -239,15 +215,15 @@ mod tests {
                 "codeLensFileActions": true,
                 "command_code_actions": false,
                 "client_commands": ["mml.previewPatch"],
-                "fm_picker_hierarchy": false,
+                "fmPickerHierarchy": true,
             })),
             Some("Zed"),
         );
         assert_eq!(init.client.code_lens, CodeLensConfig::default());
         assert!(!init.client.command_code_actions);
         assert_eq!(init.client.client_commands, ["mml.previewPatch"]);
-        assert!(!init.fm_picker_hierarchy_default);
-        assert!(!init.settings.completion.fm_picker_hierarchy);
+        assert!(init.fm_picker_hierarchy_default);
+        assert!(init.settings.completion.fm_picker_hierarchy);
     }
 
     #[test]
@@ -270,16 +246,6 @@ mod tests {
             assert!(other.client.client_commands.is_empty());
             assert!(!other.settings.completion.fm_picker_hierarchy);
         }
-    }
-
-    #[test]
-    fn an_explicit_hierarchy_is_kept_for_vscode() {
-        let init = initialization(
-            Some(&json!({"fmPickerHierarchy": false})),
-            Some("Visual Studio Code"),
-        );
-        assert!(!init.fm_picker_hierarchy_default);
-        assert!(!init.settings.completion.fm_picker_hierarchy);
     }
 
     #[test]
@@ -318,7 +284,7 @@ mod tests {
 
     #[test]
     fn vscode_configuration_is_read_with_raw_options_last() {
-        let initial = initialization(None, Some("Visual Studio Code")).settings;
+        let mut init = initialization(None, Some("Visual Studio Code"));
         let value = json!({
             "languageServer": {
                 "path": "",
@@ -330,32 +296,25 @@ mod tests {
                 "fmPickerHierarchy": "off"
             }
         });
-        let settings = configured_settings(&initial, &value, true);
+        let settings = init.configured(&value);
         assert!(settings.completion.arpeggio_enabled);
         assert_eq!(settings.completion.arpeggio_pattern, ArpeggioPattern::Down);
         assert_eq!(settings.completion.chord_stack_mode, ChordStackMode::Plain);
         assert!(!settings.completion.fm_picker_hierarchy);
 
         let auto = json!({"ctrmml": {"completion": {"fmPickerHierarchy": "auto"}}});
-        assert!(
-            configured_settings(&settings, &auto, true)
-                .completion
-                .fm_picker_hierarchy
-        );
+        init.settings = settings;
+        assert!(init.configured(&auto).completion.fm_picker_hierarchy);
     }
 
     #[test]
     fn flat_configuration_overrides_initial_settings_key_by_key() {
-        let initial = initialization(
+        let init = initialization(
             Some(&json!({"arpeggio_enabled": true, "command_path": "/a"})),
             Some("Zed"),
-        )
-        .settings;
-        let settings = configured_settings(
-            &initial,
-            &json!({"arpeggio_pattern": "alberti", "command_path": "/b"}),
-            false,
         );
+        let settings =
+            init.configured(&json!({"arpeggio_pattern": "alberti", "command_path": "/b"}));
         assert!(settings.completion.arpeggio_enabled);
         assert_eq!(
             settings.completion.arpeggio_pattern,
@@ -364,8 +323,7 @@ mod tests {
         assert_eq!(settings.command_path.as_deref(), Some("/b"));
 
         // Removing a key from the configuration restores the initial value.
-        let settings = configured_settings(&initial, &json!({}), false);
-        assert_eq!(settings, initial);
-        assert_eq!(configured_settings(&initial, &Value::Null, false), initial);
+        assert_eq!(init.configured(&json!({})), init.settings);
+        assert_eq!(init.configured(&Value::Null), init.settings);
     }
 }

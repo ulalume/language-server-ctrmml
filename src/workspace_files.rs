@@ -1,20 +1,22 @@
-//! Cached listings of the WAV and FM instrument files under each search
-//! root, for path and patch completion.
+//! The WAV and FM instrument files a document can use, for path and patch
+//! completion. Listings are cached per search root.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use walkdir::{DirEntry, WalkDir};
 
-use crate::utils::{is_fm_instrument, is_wav};
+use crate::backend::Backend;
+use crate::utils::{has_extension, is_fm_instrument, uri_to_dir};
 
 /// A listing older than this is refreshed in the background on next use.
 const RESCAN_AFTER: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InstrumentFile {
+/// `modified` and `len` are read for instrument files only.
+#[derive(Debug, Clone)]
+pub(crate) struct ListedFile {
     pub(crate) path: PathBuf,
     pub(crate) modified: Option<SystemTime>,
     pub(crate) len: u64,
@@ -22,8 +24,8 @@ pub(crate) struct InstrumentFile {
 
 #[derive(Debug, Default)]
 pub(crate) struct RootFiles {
-    pub(crate) wav: Vec<PathBuf>,
-    pub(crate) instruments: Vec<InstrumentFile>,
+    pub(crate) wav: Vec<ListedFile>,
+    pub(crate) instruments: Vec<ListedFile>,
 }
 
 struct Listing {
@@ -88,20 +90,23 @@ pub(crate) fn scan(root: &Path) -> RootFiles {
         .filter_map(Result::ok);
     for entry in entries {
         let file_type = entry.file_type();
-        let is_file = file_type.is_file() || (file_type.is_symlink() && entry.path().is_file());
-        if !is_file {
+        let path = entry.path();
+        if !(file_type.is_file() || (file_type.is_symlink() && path.is_file())) {
             continue;
         }
-        let path = entry.path();
-        if is_wav(path) {
-            files.wav.push(path.to_path_buf());
+        let mut file = ListedFile {
+            path: path.to_path_buf(),
+            modified: None,
+            len: 0,
+        };
+        if has_extension(path, &["wav"]) {
+            files.wav.push(file);
         } else if is_fm_instrument(path) {
-            let metadata = std::fs::metadata(path).ok();
-            files.instruments.push(InstrumentFile {
-                path: path.to_path_buf(),
-                modified: metadata.as_ref().and_then(|meta| meta.modified().ok()),
-                len: metadata.map_or(0, |meta| meta.len()),
-            });
+            if let Ok(metadata) = std::fs::metadata(path) {
+                file.modified = metadata.modified().ok();
+                file.len = metadata.len();
+            }
+            files.instruments.push(file);
         }
     }
     files
@@ -113,9 +118,67 @@ fn is_skipped(entry: &DirEntry) -> bool {
         || (entry.file_type().is_dir() && matches!(name.as_ref(), "node_modules" | "target"))
 }
 
+impl Backend {
+    /// What completed paths are relative to: the document's directory, else
+    /// the first workspace root.
+    pub(crate) fn base_dir(&self, uri: &str) -> Option<PathBuf> {
+        uri_to_dir(uri).or_else(|| self.session().roots.first().cloned())
+    }
+
+    /// The files `pick` selects from the document's directory and the
+    /// workspace roots, each once.
+    pub(crate) async fn files_near(
+        &self,
+        uri: &str,
+        pick: fn(&RootFiles) -> &[ListedFile],
+    ) -> Vec<ListedFile> {
+        let mut found = Vec::new();
+        let mut seen = HashSet::new();
+        for root in uri_to_dir(uri).iter().chain(&self.session().roots) {
+            let files = self.workspace_files.under(root).await;
+            let new = pick(&files)
+                .iter()
+                .filter(|file| seen.insert(file.path.clone()));
+            found.extend(new.cloned());
+        }
+        found
+    }
+
+    /// WAV files the document can name.
+    pub(crate) async fn pcm_paths(&self, uri: &str) -> Vec<String> {
+        let Some(base) = self.base_dir(uri) else {
+            return Vec::new();
+        };
+        self.files_near(uri, |files| &files.wav)
+            .await
+            .iter()
+            .filter_map(|file| relative_path(&file.path, &base))
+            .collect()
+    }
+}
+
+/// `path` as a song in `base` writes it, with `/` on every platform.
+pub(crate) fn relative_path(path: &Path, base: &Path) -> Option<String> {
+    pathdiff::diff_paths(path, base).map(|relative| relative.to_string_lossy().replace('\\', "/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paths(files: &[ListedFile]) -> Vec<&Path> {
+        files.iter().map(|file| file.path.as_path()).collect()
+    }
+
+    #[test]
+    fn completed_paths_are_relative_to_the_base() {
+        let relative = |path| relative_path(Path::new(path), Path::new("/w/songs"));
+        assert_eq!(relative("/w/songs/a.wav").as_deref(), Some("a.wav"));
+        assert_eq!(
+            relative("/w/assets/kick.wav").as_deref(),
+            Some("../assets/kick.wav")
+        );
+    }
 
     #[test]
     fn scan_lists_wav_and_instrument_files() {
@@ -127,7 +190,7 @@ mod tests {
         std::fs::write(root.join("samples/notes.txt"), b"nope").expect("write txt");
 
         let files = scan(root);
-        assert_eq!(files.wav, vec![root.join("samples/kick.wav")]);
+        assert_eq!(paths(&files.wav), [root.join("samples/kick.wav")]);
         assert_eq!(files.instruments.len(), 1);
         assert_eq!(files.instruments[0].path, root.join("samples/lead.dmp"));
         assert_eq!(files.instruments[0].len, 5);
@@ -150,7 +213,7 @@ mod tests {
             std::fs::write(root.join(file), b"wave").expect("write wav");
         }
 
-        assert_eq!(scan(root).wav, vec![root.join("songs/e.wav")]);
+        assert_eq!(paths(&scan(root).wav), [root.join("songs/e.wav")]);
     }
 
     #[cfg(unix)]
@@ -166,7 +229,7 @@ mod tests {
         symlink(root.join("sample-data"), root.join("samples/lead.dmp")).expect("create symlink");
 
         let files = scan(root);
-        assert_eq!(files.wav, vec![root.join("samples/kick.wav")]);
+        assert_eq!(paths(&files.wav), [root.join("samples/kick.wav")]);
         assert_eq!(files.instruments[0].len, 4);
     }
 

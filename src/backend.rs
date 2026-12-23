@@ -6,46 +6,26 @@ use std::{
 
 use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell, RwLock};
-use tower_lsp::Client;
+use tokio::task::AbortHandle;
+use tower_lsp::{lsp_types::Url, Client};
 
-use ctrmml_lang_core::completion::CompletionSettings;
-
-use crate::check::CheckQueue;
-use crate::config::{ClientOptions, Settings};
+use crate::config::{Initialization, Settings};
 use crate::ctrmml_cmd::resolve_command_path;
-use crate::diagnostics::DiagnosticStoreHandle;
+use crate::diagnostics::Diagnostics;
 use crate::fm_completion::FmPatchCache;
 use crate::playback::Playback;
-use crate::utils::read_file_text;
+use crate::utils::{is_mml_uri, read_file_text};
 use crate::workspace_files::WorkspaceFiles;
 
 /// Client facts fixed by `initialize`.
+#[derive(Default)]
 pub(crate) struct Session {
-    pub(crate) client: ClientOptions,
+    pub(crate) init: Initialization,
     pub(crate) roots: Vec<PathBuf>,
-    /// Settings from `initializationOptions`; configuration applies on top.
-    pub(crate) initial_settings: Settings,
-    pub(crate) fm_picker_hierarchy_default: bool,
     pub(crate) supports_completion_as_is: bool,
     pub(crate) supports_code_action_resolve: bool,
     pub(crate) supports_configuration: bool,
     pub(crate) supports_configuration_registration: bool,
-}
-
-impl Default for Session {
-    fn default() -> Self {
-        let init = crate::config::initialization(None, None);
-        Self {
-            client: init.client,
-            roots: Vec::new(),
-            initial_settings: init.settings,
-            fm_picker_hierarchy_default: init.fm_picker_hierarchy_default,
-            supports_completion_as_is: false,
-            supports_code_action_resolve: false,
-            supports_configuration: false,
-            supports_configuration_registration: false,
-        }
-    }
 }
 
 /// The resolved `ctrmml-cmd`, for one configured path.
@@ -67,16 +47,17 @@ pub(crate) struct Backend {
     command_path: Arc<std::sync::Mutex<CommandPath>>,
     pub(crate) workspace_files: Arc<WorkspaceFiles>,
     pub(crate) fm_patches: Arc<FmPatchCache>,
-    pub(crate) diagnostics: DiagnosticStoreHandle,
-    pub(crate) checks: Arc<std::sync::Mutex<CheckQueue>>,
+    pub(crate) diagnostics: Arc<Diagnostics>,
+    /// The latest check scheduled for each document.
+    pub(crate) checks: Arc<std::sync::Mutex<HashMap<String, AbortHandle>>>,
     pub(crate) playback: Arc<Mutex<Option<Playback>>>,
-    pub(crate) playback_seq: Arc<AtomicU64>,
     pub(crate) last_doc: Arc<RwLock<Option<String>>>,
 }
 
 impl Backend {
     pub(crate) fn new(client: Client) -> Self {
         Self {
+            diagnostics: Arc::new(Diagnostics::new(client.clone())),
             client,
             docs: Arc::default(),
             session: Arc::default(),
@@ -85,10 +66,8 @@ impl Backend {
             command_path: Arc::default(),
             workspace_files: Arc::default(),
             fm_patches: Arc::default(),
-            diagnostics: Arc::default(),
             checks: Arc::default(),
             playback: Arc::default(),
-            playback_seq: Arc::default(),
             last_doc: Arc::default(),
         }
     }
@@ -98,7 +77,7 @@ impl Backend {
     }
 
     pub(crate) fn start_session(&self, session: Session) {
-        self.set_settings(session.initial_settings.clone());
+        self.set_settings(session.init.settings.clone());
         let _ = self.session.set(session);
     }
 
@@ -106,35 +85,39 @@ impl Backend {
         self.settings.read().expect("settings lock").clone()
     }
 
-    pub(crate) fn completion_settings(&self) -> CompletionSettings {
-        self.settings
-            .read()
-            .expect("settings lock")
-            .completion
-            .clone()
-    }
-
     pub(crate) fn set_settings(&self, settings: Settings) {
         *self.settings.write().expect("settings lock") = settings;
     }
 
-    pub(crate) async fn resolve_uri_arg(
-        &self,
-        args: &[Value],
-    ) -> std::result::Result<String, String> {
+    pub(crate) async fn resolve_uri_arg(&self, args: &[Value]) -> Result<String, String> {
         if let Some(Value::String(uri)) = args.first() {
             return Ok(uri.clone());
         }
-        if let Some(uri) = self.last_doc.read().await.clone() {
-            return Ok(uri);
+        let last_doc = self.last_doc.read().await.clone();
+        last_doc.ok_or_else(|| "no active document".to_string())
+    }
+
+    pub(crate) async fn set_open_text(&self, uri: &str, text: String) {
+        self.docs.write().await.insert(uri.to_string(), text);
+        *self.last_doc.write().await = Some(uri.to_string());
+    }
+
+    pub(crate) async fn open_text(&self, uri: &str) -> Option<String> {
+        self.docs.read().await.get(uri).cloned()
+    }
+
+    /// The text of an open `.mml` document.
+    pub(crate) async fn open_song(&self, uri: &Url) -> Option<String> {
+        if !is_mml_uri(uri.as_str()) {
+            return None;
         }
-        Err("no active document".to_string())
+        self.open_text(uri.as_str()).await
     }
 
     /// The open document's text, else the file's.
     pub(crate) async fn document_text(&self, uri: &str) -> Option<String> {
-        if let Some(text) = self.docs.read().await.get(uri) {
-            return Some(text.clone());
+        if let Some(text) = self.open_text(uri).await {
+            return Some(text);
         }
         let uri = uri.to_string();
         tokio::task::spawn_blocking(move || read_file_text(&uri))
@@ -143,10 +126,16 @@ impl Backend {
             .flatten()
     }
 
+    pub(crate) async fn require_text(&self, uri: &str) -> Result<String, String> {
+        self.document_text(uri)
+            .await
+            .ok_or_else(|| "failed to read mml text".to_string())
+    }
+
     /// The `ctrmml-cmd` to run, resolved once per configured path.
     /// Resolution runs in its own task, so a cancelled caller does not
     /// abort a download.
-    pub(crate) async fn command_path(&self) -> std::result::Result<String, String> {
+    pub(crate) async fn command_path(&self) -> Result<String, String> {
         let config_path = self.settings().command_path;
         let cell = {
             let mut current = self.command_path.lock().expect("command path lock");

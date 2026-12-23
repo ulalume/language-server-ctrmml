@@ -13,7 +13,8 @@ use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Reports one check error, plays two highlights and logs what it is sent.
+/// Reports one check error, marks one note while playing, fails to play
+/// `broken.mml` and logs what it is sent.
 const FAKE_CTRMML_CMD: &str = r#"#!/bin/sh
 log="$(dirname "$0")/log"
 echo "$*" >> "$log"
@@ -26,6 +27,7 @@ case "$1" in
     for out; do :; done
     echo data > "$out" ;;
   play)
+    case "$*" in *broken*) exec <&-; echo "audio output failed" >&2; exit 1 ;; esac
     echo '{"type":"highlight","ticks":0,"positions":[{"line":0,"col":2}]}'
     while read -r line; do echo "stdin $line" >> "$log"; done ;;
 esac
@@ -255,6 +257,26 @@ fn playback_marks_the_document_until_stopped() {
 }
 
 #[test]
+fn a_failed_playback_reports_what_the_command_printed() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    // More than a pipe holds, so writing the song fails.
+    let text = format!("@1 fm\n{}", "; comment\n".repeat(20_000));
+    let document = server.open("broken.mml", &text);
+    server.wait_sources(&["ctrmml-check"]);
+
+    server.command("ctrmml.play", json!([document["uri"]]));
+    let published = server.wait_sources(&["ctrmml-check", "ctrmml-playback"]);
+    assert_eq!(
+        published["params"]["diagnostics"][1]["message"],
+        "audio output failed"
+    );
+
+    server.command("mml.previewPatch", json!([document["uri"], 0, "fm", "A"]));
+    let shown = server.wait(|message| message["method"] == "window/showMessage");
+    assert_eq!(shown["params"]["message"], "audio output failed");
+}
+
+#[test]
 fn commands_report_to_the_user() {
     let (mut server, _) = Server::start("Zed", json!({}));
     let document = server.open("song.mml", "A c\n");
@@ -273,6 +295,15 @@ fn commands_report_to_the_user() {
 
     let formats = server.command("ctrmml.patchFormats", json!([]));
     assert!(formats.as_array().is_some_and(|all| !all.is_empty()));
+
+    let formats = server.command("ctrmml.patchFormats", json!([]));
+    let format = &formats[0];
+    for field in ["format", "name", "extension"] {
+        assert!(format[field].is_string(), "{field} in {format}");
+    }
+    for field in ["can_read", "can_write", "is_text"] {
+        assert!(format[field].is_boolean(), "{field} in {format}");
+    }
 }
 
 #[test]

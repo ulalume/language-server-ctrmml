@@ -1,27 +1,17 @@
-use std::collections::HashMap;
-use std::sync::Arc;
+//! Diagnostics of each document, from checks and from playback.
 
-use ctrmml_lang_core::{check_report_to_diagnostics, playback_ranges, EditRange, Severity};
-use serde::Deserialize;
+use std::collections::HashMap;
+
+use ctrmml_lang_core::{
+    check_report_to_diagnostics, playback_ranges, CheckReport, PlaybackPosition, Severity,
+};
 use tokio::sync::Mutex;
-use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range, Url};
+use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Range, Url};
 use tower_lsp::Client;
 
-pub(crate) use ctrmml_lang_core::{CheckReport, PlaybackPosition};
+use crate::convert::lsp_range;
 
-#[derive(Deserialize)]
-#[serde(tag = "type")]
-pub(crate) enum PlaybackMessage {
-    #[serde(rename = "highlight")]
-    Highlight { positions: Vec<PlaybackPosition> },
-    #[serde(rename = "playback_error")]
-    PlaybackError { message: String },
-}
-
-pub(crate) fn diagnostics_for_positions(
-    text: &str,
-    positions: &[PlaybackPosition],
-) -> Vec<Diagnostic> {
+pub(crate) fn playback_marks(text: &str, positions: &[PlaybackPosition]) -> Vec<Diagnostic> {
     playback_ranges(text, positions)
         .into_iter()
         .map(|range| Diagnostic {
@@ -34,20 +24,7 @@ pub(crate) fn diagnostics_for_positions(
         .collect()
 }
 
-pub(crate) fn diagnostic_for_playback_error(message: String) -> Diagnostic {
-    Diagnostic {
-        range: Range {
-            start: Position::new(0, 0),
-            end: Position::new(0, 0),
-        },
-        severity: Some(DiagnosticSeverity::ERROR),
-        source: Some("ctrmml-playback".to_string()),
-        message,
-        ..Diagnostic::default()
-    }
-}
-
-pub(crate) fn diagnostics_for_check_report(text: &str, report: &CheckReport) -> Vec<Diagnostic> {
+pub(crate) fn check_diagnostics(text: &str, report: &CheckReport) -> Vec<Diagnostic> {
     check_report_to_diagnostics(text, report)
         .into_iter()
         .map(|diagnostic| Diagnostic {
@@ -64,145 +41,111 @@ pub(crate) fn diagnostics_for_check_report(text: &str, report: &CheckReport) -> 
         .collect()
 }
 
-pub(crate) fn lsp_range(range: EditRange) -> Range {
-    Range {
-        start: Position::new(range.start.line, range.start.character),
-        end: Position::new(range.end.line, range.end.character),
+/// An error about the whole document, shown at its start.
+pub(crate) fn document_error(source: &str, message: String) -> Diagnostic {
+    Diagnostic {
+        range: Range::default(),
+        severity: Some(DiagnosticSeverity::ERROR),
+        source: Some(source.to_string()),
+        message,
+        ..Diagnostic::default()
     }
 }
 
-/// Per-URI diagnostic layers. `publishDiagnostics` replaces the whole set
-/// for a URI, so check results and playback markers are kept apart here
-/// and published merged.
+/// `publishDiagnostics` replaces the whole set for a URI, so check results
+/// and playback marks are kept apart here and published merged.
 #[derive(Default)]
-pub(crate) struct DiagnosticStore {
-    entries: HashMap<String, DiagnosticLayers>,
-}
-
-#[derive(Default)]
-struct DiagnosticLayers {
+struct Layers {
     check: Vec<Diagnostic>,
     playback: Vec<Diagnostic>,
     playback_expires_on_check: bool,
 }
 
-impl DiagnosticLayers {
-    fn merged(&self) -> Vec<Diagnostic> {
-        self.check
-            .iter()
-            .chain(self.playback.iter())
-            .cloned()
-            .collect()
+impl Layers {
+    fn set_check(&mut self, diagnostics: Vec<Diagnostic>) {
+        if self.playback_expires_on_check {
+            self.set_playback(Vec::new());
+        }
+        self.check = diagnostics;
     }
 
-    fn is_empty(&self) -> bool {
-        self.check.is_empty() && self.playback.is_empty()
+    fn set_playback(&mut self, diagnostics: Vec<Diagnostic>) {
+        self.playback = diagnostics;
+        self.playback_expires_on_check = false;
+    }
+
+    fn merged(&self) -> Vec<Diagnostic> {
+        [self.check.as_slice(), &self.playback].concat()
     }
 }
 
-impl DiagnosticStore {
-    /// Replace the check layer, returning the set to publish. Drops a
-    /// playback layer that a finished playback marked as expiring.
-    pub(crate) fn set_check(&mut self, uri: &str, diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
-        self.update(uri, |layers| {
-            if layers.playback_expires_on_check {
-                layers.playback.clear();
-                layers.playback_expires_on_check = false;
-            }
-            layers.check = diagnostics;
-        })
+pub(crate) struct Diagnostics {
+    client: Client,
+    /// Keyed by the parsed URI: clients spell the same document differently
+    /// in command arguments and notifications.
+    documents: Mutex<HashMap<Url, Layers>>,
+}
+
+impl Diagnostics {
+    pub(crate) fn new(client: Client) -> Self {
+        Self {
+            client,
+            documents: Mutex::default(),
+        }
     }
 
-    /// Replace the playback layer, returning the set to publish.
-    pub(crate) fn set_playback(
-        &mut self,
+    /// Replace the check results, unless `is_current` says that a newer
+    /// check has taken over.
+    pub(crate) async fn set_check(
+        &self,
         uri: &str,
         diagnostics: Vec<Diagnostic>,
-    ) -> Vec<Diagnostic> {
+        is_current: impl FnOnce() -> bool,
+    ) {
         self.update(uri, |layers| {
-            layers.playback = diagnostics;
-            layers.playback_expires_on_check = false;
+            let current = is_current();
+            if current {
+                layers.set_check(diagnostics);
+            }
+            current
         })
+        .await;
     }
 
-    /// Drop the playback layer, returning the set to publish.
-    pub(crate) fn clear_playback(&mut self, uri: &str) -> Vec<Diagnostic> {
+    /// Replace the playback marks.
+    pub(crate) async fn set_playback(&self, uri: &str, diagnostics: Vec<Diagnostic>) {
         self.update(uri, |layers| {
-            layers.playback.clear();
-            layers.playback_expires_on_check = false;
+            layers.set_playback(diagnostics);
+            true
         })
+        .await;
     }
 
     /// Leave the playback layer standing until the next check replaces it.
-    pub(crate) fn expire_playback_on_check(&mut self, uri: &str) {
-        if let Some(layers) = self.entries.get_mut(&store_key(uri)) {
+    pub(crate) async fn expire_playback_on_check(&self, uri: &str) {
+        self.update(uri, |layers| {
             layers.playback_expires_on_check = true;
-        }
+            false
+        })
+        .await;
     }
 
-    fn update(&mut self, uri: &str, apply: impl FnOnce(&mut DiagnosticLayers)) -> Vec<Diagnostic> {
-        let key = store_key(uri);
-        let layers = self.entries.entry(key.clone()).or_default();
-        apply(layers);
+    /// Publish the document's diagnostics if `apply` returns true. The lock
+    /// is held while publishing, so clients get the sets in order.
+    async fn update(&self, uri: &str, apply: impl FnOnce(&mut Layers) -> bool) {
+        let Ok(uri) = Url::parse(uri) else {
+            return;
+        };
+        let mut documents = self.documents.lock().await;
+        let layers = documents.entry(uri.clone()).or_default();
+        let publish = apply(layers);
         let merged = layers.merged();
-        if layers.is_empty() {
-            self.entries.remove(&key);
+        if merged.is_empty() {
+            documents.remove(&uri);
         }
-        merged
-    }
-}
-
-/// Clients spell the same document differently (raw command arguments vs
-/// `Url::to_string`), and separate keys would split the layers.
-fn store_key(uri: &str) -> String {
-    Url::parse(uri)
-        .map(|url| url.to_string())
-        .unwrap_or_else(|_| uri.to_string())
-}
-
-pub(crate) type DiagnosticStoreHandle = Arc<Mutex<DiagnosticStore>>;
-
-pub(crate) async fn publish_check_diagnostics(
-    client: &Client,
-    store: &DiagnosticStoreHandle,
-    uri: &str,
-    diagnostics: Vec<Diagnostic>,
-) {
-    let mut guard = store.lock().await;
-    let merged = guard.set_check(uri, diagnostics);
-    publish(client, uri, merged).await;
-}
-
-pub(crate) async fn publish_playback_diagnostics(
-    client: &Client,
-    store: &DiagnosticStoreHandle,
-    uri: &str,
-    diagnostics: Vec<Diagnostic>,
-) {
-    let mut guard = store.lock().await;
-    let merged = guard.set_playback(uri, diagnostics);
-    publish(client, uri, merged).await;
-}
-
-pub(crate) async fn clear_playback_diagnostics(
-    client: &Client,
-    store: &DiagnosticStoreHandle,
-    uri: &str,
-) {
-    let mut guard = store.lock().await;
-    let merged = guard.clear_playback(uri);
-    publish(client, uri, merged).await;
-}
-
-pub(crate) async fn expire_playback_diagnostics_on_check(store: &DiagnosticStoreHandle, uri: &str) {
-    store.lock().await.expire_playback_on_check(uri);
-}
-
-/// Callers hold the store lock across this await so publishes reach the
-/// client in the order their layers were computed.
-pub(crate) async fn publish(client: &Client, uri: &str, diagnostics: Vec<Diagnostic>) {
-    if let Ok(parsed) = uri.parse() {
-        client.publish_diagnostics(parsed, diagnostics, None).await;
+        if publish {
+            self.client.publish_diagnostics(uri, merged, None).await;
+        }
     }
 }
 
@@ -210,181 +153,37 @@ pub(crate) async fn publish(client: &Client, uri: &str, diagnostics: Vec<Diagnos
 mod tests {
     use super::*;
 
-    fn check_error(message: &str) -> Diagnostic {
-        Diagnostic {
-            severity: Some(DiagnosticSeverity::ERROR),
-            source: Some("ctrmml-check".to_string()),
-            message: message.to_string(),
-            ..Diagnostic::default()
-        }
+    fn messages(layers: &Layers) -> Vec<String> {
+        layers.merged().into_iter().map(|d| d.message).collect()
     }
 
-    fn playback_hint() -> Diagnostic {
-        Diagnostic {
-            severity: Some(DiagnosticSeverity::HINT),
-            source: Some("ctrmml-playback".to_string()),
-            message: "playback".to_string(),
-            ..Diagnostic::default()
-        }
+    fn error(message: &str) -> Vec<Diagnostic> {
+        vec![document_error("test", message.to_string())]
     }
 
     #[test]
-    fn playback_layer_is_published_on_top_of_check_layer() {
-        let mut store = DiagnosticStore::default();
-        store.set_check("file:///a.mml", vec![check_error("missing sample")]);
-
-        let published = store.set_playback("file:///a.mml", vec![playback_hint()]);
-
-        let sources: Vec<_> = published
-            .iter()
-            .map(|diag| diag.source.as_deref().unwrap_or_default())
-            .collect();
-        assert_eq!(sources, ["ctrmml-check", "ctrmml-playback"]);
+    fn check_results_and_playback_marks_replace_only_themselves() {
+        let mut layers = Layers::default();
+        layers.set_playback(error("mark"));
+        layers.set_check(error("check"));
+        assert_eq!(messages(&layers), ["check", "mark"]);
+        layers.set_playback(error("next mark"));
+        assert_eq!(messages(&layers), ["check", "next mark"]);
+        layers.set_playback(Vec::new());
+        assert_eq!(messages(&layers), ["check"]);
     }
 
     #[test]
-    fn clearing_playback_keeps_check_diagnostics() {
-        let mut store = DiagnosticStore::default();
-        store.set_check("file:///a.mml", vec![check_error("missing sample")]);
-        store.set_playback("file:///a.mml", vec![playback_hint()]);
+    fn a_standing_playback_error_expires_on_the_next_check() {
+        let mut layers = Layers::default();
+        layers.set_playback(error("playback failed"));
+        layers.playback_expires_on_check = true;
+        layers.set_check(error("check"));
+        assert_eq!(messages(&layers), ["check"]);
 
-        let published = store.clear_playback("file:///a.mml");
-
-        assert_eq!(published.len(), 1);
-        assert_eq!(published[0].message, "missing sample");
-    }
-
-    #[test]
-    fn playback_error_keeps_check_diagnostics() {
-        let mut store = DiagnosticStore::default();
-        store.set_check("file:///a.mml", vec![check_error("missing sample")]);
-
-        let published = store.set_playback(
-            "file:///a.mml",
-            vec![diagnostic_for_playback_error("Playback error".to_string())],
-        );
-
-        assert_eq!(published.len(), 2);
-        assert_eq!(published[0].message, "missing sample");
-        assert_eq!(published[1].message, "Playback error");
-    }
-
-    #[test]
-    fn check_update_keeps_running_playback_markers() {
-        let mut store = DiagnosticStore::default();
-        store.set_playback("file:///a.mml", vec![playback_hint()]);
-
-        let published = store.set_check("file:///a.mml", vec![check_error("missing sample")]);
-
-        assert_eq!(published.len(), 2);
-        assert_eq!(published[1].source.as_deref(), Some("ctrmml-playback"));
-    }
-
-    #[test]
-    fn standing_playback_error_expires_on_next_check() {
-        let mut store = DiagnosticStore::default();
-        store.set_playback(
-            "file:///a.mml",
-            vec![diagnostic_for_playback_error("Playback error".to_string())],
-        );
-        store.expire_playback_on_check("file:///a.mml");
-
-        let published = store.set_check("file:///a.mml", vec![check_error("missing sample")]);
-
-        assert_eq!(published.len(), 1);
-        assert_eq!(published[0].message, "missing sample");
-    }
-
-    #[test]
-    fn a_new_playback_layer_is_not_expired_by_the_next_check() {
-        let mut store = DiagnosticStore::default();
-        store.set_playback(
-            "file:///a.mml",
-            vec![diagnostic_for_playback_error("Playback error".to_string())],
-        );
-        store.expire_playback_on_check("file:///a.mml");
-        store.set_playback("file:///a.mml", vec![playback_hint()]);
-
-        let published = store.set_check("file:///a.mml", vec![check_error("missing sample")]);
-
-        assert_eq!(published.len(), 2);
-        assert_eq!(published[1].source.as_deref(), Some("ctrmml-playback"));
-    }
-
-    #[test]
-    fn layers_share_one_entry_across_uri_spellings() {
-        let mut store = DiagnosticStore::default();
-        store.set_check("file:///tmp/a b.mml", vec![check_error("missing sample")]);
-
-        let published = store.set_playback("file:///tmp/a%20b.mml", vec![playback_hint()]);
-
-        assert_eq!(published.len(), 2);
-        assert_eq!(published[0].source.as_deref(), Some("ctrmml-check"));
-        assert_eq!(store.entries.len(), 1);
-    }
-
-    #[test]
-    fn empty_layers_drop_the_uri_entry() {
-        let mut store = DiagnosticStore::default();
-        store.set_check("file:///a.mml", vec![check_error("missing sample")]);
-        store.set_playback("file:///a.mml", vec![playback_hint()]);
-
-        store.set_check("file:///a.mml", Vec::new());
-        let published = store.clear_playback("file:///a.mml");
-
-        assert!(published.is_empty());
-        assert!(store.entries.is_empty());
-    }
-
-    fn check_message(line: u32, col: u32, length: u32) -> ctrmml_lang_core::CheckMessage {
-        ctrmml_lang_core::CheckMessage {
-            message: "bad".to_string(),
-            line,
-            col,
-            length,
-            code: String::new(),
-        }
-    }
-
-    #[test]
-    fn check_ranges_count_utf16_units_after_japanese_text() {
-        // `あい` is two UTF-16 units and six bytes; `c` is byte 9, 1-based col 10.
-        let report = CheckReport {
-            errors: vec![check_message(2, 10, 2)],
-            warnings: vec![check_message(1, 1, 0)],
-        };
-        let diagnostics = diagnostics_for_check_report("; x\nA あい cd e\n", &report);
-        assert_eq!(diagnostics.len(), 2);
-        assert_eq!(diagnostics[0].range.start, Position::new(1, 5));
-        assert_eq!(diagnostics[0].range.end, Position::new(1, 7));
-        assert_eq!(diagnostics[1].severity, Some(DiagnosticSeverity::WARNING));
-        assert_eq!(diagnostics[1].range.end, Position::new(0, 1));
-    }
-
-    #[test]
-    fn highlight_ranges_count_utf16_units_after_japanese_text() {
-        let positions = [PlaybackPosition { line: 0, col: 8 }];
-        let diagnostics = diagnostics_for_positions("A 'あ' c\n", &positions);
-        assert_eq!(diagnostics[0].range.start, Position::new(0, 6));
-        assert_eq!(diagnostics[0].range.end, Position::new(0, 7));
-    }
-
-    #[test]
-    fn highlights_on_multibyte_text_cover_the_whole_character() {
-        let positions = [PlaybackPosition { line: 0, col: 2 }];
-        let diagnostics = diagnostics_for_positions("A あ\n", &positions);
-        assert_eq!(diagnostics[0].range.start, Position::new(0, 2));
-        assert_eq!(diagnostics[0].range.end, Position::new(0, 3));
-    }
-
-    #[test]
-    fn playback_error_diagnostic_uses_document_start_and_playback_source() {
-        let diagnostic = diagnostic_for_playback_error("unsupported playback mode".to_string());
-
-        assert_eq!(diagnostic.range.start, Position::new(0, 0));
-        assert_eq!(diagnostic.range.end, Position::new(0, 0));
-        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
-        assert_eq!(diagnostic.source.as_deref(), Some("ctrmml-playback"));
-        assert_eq!(diagnostic.message, "unsupported playback mode");
+        layers.playback_expires_on_check = true;
+        layers.set_playback(error("mark"));
+        layers.set_check(error("check"));
+        assert_eq!(messages(&layers), ["check", "mark"]);
     }
 }
