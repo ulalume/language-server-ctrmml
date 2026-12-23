@@ -437,119 +437,6 @@ pub fn scan_key_sig(doc_text: &str, line: u32, column: u32) -> Vec<i8> {
 }
 
 // ---------------------------------------------------------------------------
-// PSG envelope parser / serializer — replaces web-ctrmml/src/mml/psg-parser.ts
-// ---------------------------------------------------------------------------
-//
-// The PSG envelope is a structured value (instrument number, ordered
-// nodes, sustain/loop indices, default length). Rather than splitting
-// it across many getter functions or adding serde to the core crate,
-// we hand back an opaque `PsgEnvelopeHandle` whose methods cover every
-// field the TS PSG editor reads. The PSG editor panel can drive the
-// handle directly; for round-trip serialisation it calls
-// [`PsgEnvelopeHandle::serialize`].
-
-/// Opaque handle wrapping a parsed PSG envelope. All field access goes
-/// through the getter methods below.
-#[wasm_bindgen]
-pub struct PsgEnvelopeHandle {
-    inner: ctrmml_lang_core::PsgEnvelope,
-}
-
-#[wasm_bindgen]
-impl PsgEnvelopeHandle {
-    #[wasm_bindgen(getter)]
-    pub fn instrument_number(&self) -> u32 {
-        self.inner.instrument_number
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn default_length(&self) -> u32 {
-        self.inner.default_length
-    }
-
-    /// `None` when the envelope has no `/` sustain marker.
-    #[wasm_bindgen(getter)]
-    pub fn sustain_pos(&self) -> Option<u32> {
-        self.inner.sustain_pos.map(|p| p as u32)
-    }
-
-    /// `None` when the envelope has no `|` loop marker.
-    #[wasm_bindgen(getter)]
-    pub fn loop_pos(&self) -> Option<u32> {
-        self.inner.loop_pos.map(|p| p as u32)
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn node_count(&self) -> u32 {
-        self.inner.nodes.len() as u32
-    }
-
-    /// Volume at envelope node `index` (0..=15). Returns `i32::MIN` when
-    /// `index` is out of range — JS callers should bounds-check against
-    /// [`PsgEnvelopeHandle::node_count`] first.
-    pub fn node_value(&self, index: u32) -> i32 {
-        self.inner
-            .nodes
-            .get(index as usize)
-            .map(|n| n.value as i32)
-            .unwrap_or(i32::MIN)
-    }
-
-    /// Slide target for envelope node `index`, or `None` when the node
-    /// holds at `node_value`.
-    pub fn node_target(&self, index: u32) -> Option<u32> {
-        self.inner
-            .nodes
-            .get(index as usize)
-            .and_then(|n| n.target.map(|v| v as u32))
-    }
-
-    /// Explicit length for envelope node `index`, or `None` to fall
-    /// back to the envelope's `default_length`.
-    pub fn node_length(&self, index: u32) -> Option<u32> {
-        self.inner.nodes.get(index as usize).and_then(|n| n.length)
-    }
-
-    /// Effective duration in frames for envelope node `index`. Resolves
-    /// the fallback chain (explicit > slide distance > default).
-    pub fn node_effective_length(&self, index: u32) -> u32 {
-        let default = self.inner.default_length;
-        self.inner
-            .nodes
-            .get(index as usize)
-            .map(|n| ctrmml_lang_core::node_effective_length(n, default))
-            .unwrap_or(0)
-    }
-
-    /// Serialise the envelope back to a single-line MML definition
-    /// using the supplied instrument number (which may differ from the
-    /// one captured at parse time when the editor renumbers
-    /// instruments).
-    pub fn serialize(&self, instrument_number: u32) -> String {
-        ctrmml_lang_core::serialize_psg_mml(&self.inner, instrument_number)
-    }
-
-    /// Total envelope duration in frames.
-    pub fn total_duration(&self) -> u32 {
-        ctrmml_lang_core::total_duration(&self.inner)
-    }
-
-    /// Frame offset where node `index` starts.
-    pub fn node_start_frame(&self, index: u32) -> u32 {
-        ctrmml_lang_core::node_start_frame(&self.inner, index as usize)
-    }
-}
-
-/// Parse a `@N psg ...` MML definition. Returns `None` when no `psg`
-/// keyword is found in `text`.
-///
-/// Replaces `parsePsgMml` from `web-ctrmml/src/mml/psg-parser.ts`.
-#[wasm_bindgen]
-pub fn parse_psg_mml(text: &str) -> Option<PsgEnvelopeHandle> {
-    ctrmml_lang_core::parse_psg_mml(text).map(|env| PsgEnvelopeHandle { inner: env })
-}
-
-// ---------------------------------------------------------------------------
 // Block finder — replaces web-ctrmml/src/mml/block-finder.ts
 // ---------------------------------------------------------------------------
 
@@ -882,6 +769,15 @@ pub fn extract_instrument_block_json(
     };
     let block = ctrmml_lang_core::extract_instrument_block(text, anchor_line, ty);
     serde_json::to_string(&block).expect("block serializes to JSON")
+}
+
+/// The tokens of an `@N psg` definition: an array of `{ kind, range }`, or
+/// `"null"` without a `psg` keyword. `kind` is `"volume"` (with `value`,
+/// `target` and `length`), `"sustain"`, `"loop"`, `"default_length"` (with
+/// `length`) or `"unknown"`. Lines count from the start of `text`.
+#[wasm_bindgen]
+pub fn psg_tokens_json(text: &str) -> String {
+    serde_json::to_string(&ctrmml_lang_core::psg_tokens(text)).expect("tokens serialize to JSON")
 }
 
 /// Build a self-contained preview MML for `block` playing on `channel`.
@@ -1428,66 +1324,6 @@ mod tests {
         assert_eq!(ks[6], -1); // b flat
                                // c, d, e, f, g, a remain natural (F major only affects b).
         assert_eq!(&ks[0..6], &[0, 0, 0, 0, 0, 0]);
-    }
-
-    // ---- PSG parser ----------------------------------------------------------
-
-    #[test]
-    fn parse_psg_simple() {
-        let env = parse_psg_mml("@5 psg 15 10 5 0").unwrap();
-        assert_eq!(env.instrument_number(), 5);
-        assert_eq!(env.node_count(), 4);
-        assert_eq!(env.node_value(0), 15);
-        assert_eq!(env.sustain_pos(), None);
-        assert_eq!(env.loop_pos(), None);
-        assert_eq!(env.default_length(), 1);
-    }
-
-    #[test]
-    fn parse_psg_slide_and_length() {
-        let env = parse_psg_mml("@1 psg 15>0:20").unwrap();
-        assert_eq!(env.node_value(0), 15);
-        assert_eq!(env.node_target(0), Some(0));
-        assert_eq!(env.node_length(0), Some(20));
-        assert_eq!(env.node_effective_length(0), 20);
-    }
-
-    #[test]
-    fn parse_psg_slide_default_length() {
-        let env = parse_psg_mml("@1 psg 5>10").unwrap();
-        // |10 - 5| + 1 = 6
-        assert_eq!(env.node_effective_length(0), 6);
-    }
-
-    #[test]
-    fn parse_psg_with_markers() {
-        let env = parse_psg_mml("@1 psg 15 | 10 / 0").unwrap();
-        assert_eq!(env.loop_pos(), Some(1));
-        assert_eq!(env.sustain_pos(), Some(2));
-    }
-
-    #[test]
-    fn parse_psg_no_keyword_returns_null() {
-        assert!(parse_psg_mml("@1 fm 1 1 1 1").is_none());
-    }
-
-    #[test]
-    fn parse_psg_serialize_round_trip() {
-        let env = parse_psg_mml("@7 psg 15>10:5 / 8 8 | 4 0").unwrap();
-        let out = env.serialize(env.instrument_number());
-        let again = parse_psg_mml(&out).unwrap();
-        assert_eq!(again.instrument_number(), 7);
-        assert_eq!(again.node_count(), env.node_count());
-        assert_eq!(again.sustain_pos(), env.sustain_pos());
-        assert_eq!(again.loop_pos(), env.loop_pos());
-    }
-
-    #[test]
-    fn psg_out_of_range_node_returns_sentinel() {
-        let env = parse_psg_mml("@1 psg 15").unwrap();
-        assert_eq!(env.node_value(99), i32::MIN);
-        assert_eq!(env.node_target(99), None);
-        assert_eq!(env.node_length(99), None);
     }
 
     // ---- completion JSON adapter -------------------------------------------
