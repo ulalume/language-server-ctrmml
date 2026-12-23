@@ -13,6 +13,15 @@ pub struct CoreCompletionList {
     pub is_incomplete: bool,
 }
 
+impl From<Vec<CoreItem>> for CoreCompletionList {
+    fn from(items: Vec<CoreItem>) -> Self {
+        Self {
+            items,
+            is_incomplete: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CoreItem {
@@ -31,6 +40,35 @@ pub struct CoreItem {
     pub edit_range: EditRange,
     pub additional_edits: Vec<CoreTextEdit>,
     pub command: Option<CoreCommand>,
+}
+
+impl CoreItem {
+    /// An item that inserts the plain `text`.
+    pub(super) fn new(
+        label: impl Into<String>,
+        kind: CoreItemKind,
+        text: impl Into<String>,
+        edit_range: EditRange,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            label_description: None,
+            kind,
+            detail: None,
+            documentation: None,
+            insert: InsertSpec {
+                text: text.into(),
+                format: InsertFormat::PlainText,
+                as_is: false,
+            },
+            filter_text: None,
+            sort_text: None,
+            preselect: false,
+            edit_range,
+            additional_edits: Vec::new(),
+            command: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,4 +267,31 @@ pub enum CompletionPlan {
     /// The host resolves the completion with the data.
     #[serde(rename = "needs")]
     NeedsData(DataRequest),
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn settings_read_both_key_styles_and_names_in_any_case() {
+        let read = |value| serde_json::from_value::<CompletionSettings>(value);
+        assert_eq!(read(json!({})).unwrap(), CompletionSettings::default());
+        let expected = CompletionSettings {
+            arpeggio_enabled: true,
+            arpeggio_pattern: ArpeggioPattern::DownUp,
+            chord_stack_mode: ChordStackMode::StackUp,
+            fm_picker_hierarchy: true,
+        };
+        let settings = json!({
+            "arpeggioEnabled": true,
+            "arpeggio_pattern": "DownUp",
+            "chordStackMode": "stack-up",
+            "fm_picker_hierarchy": true,
+        });
+        assert_eq!(read(settings).unwrap(), expected);
+        assert!(read(json!({ "arpeggioPattern": "sideways" })).is_err());
+    }
 }

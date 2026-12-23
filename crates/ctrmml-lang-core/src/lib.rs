@@ -7,7 +7,6 @@
 
 #![forbid(unsafe_code)]
 
-mod arpeggio;
 mod brace_state;
 mod chord;
 mod code_lens;

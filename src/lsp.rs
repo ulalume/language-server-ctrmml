@@ -41,13 +41,13 @@ use crate::lsp_commands::{
 use crate::utils::is_mml_uri;
 use ctrmml_lang_core::completion::{
     completion_plan, completion_resolve, CompletionPlan, CoreCommand, CoreCompletionList, CoreItem,
-    CoreItemKind, DataPayload, DataRequest, EditRange, InsertFormat, Pos,
+    CoreItemKind, DataPayload, DataRequest, InsertFormat,
 };
 use ctrmml_lang_core::docs::COMPLETION_TRIGGER_CHARACTERS;
 use ctrmml_lang_core::transpose::Direction;
 use ctrmml_lang_core::{
     build_preview_mml, code_lens, definition_at, document_symbols, extract_instrument_block,
-    hover_at, ExtractedBlock, InstrumentType, SymbolKind,
+    hover_at, EditRange, ExtractedBlock, InstrumentType, Pos, SymbolKind,
 };
 
 #[tower_lsp::async_trait]
@@ -840,7 +840,8 @@ fn lsp_document_symbol(symbol: ctrmml_lang_core::DocumentSymbol) -> DocumentSymb
 
 #[cfg(test)]
 mod tests {
-    use ctrmml_lang_core::completion::{CoreTextEdit, InsertSpec};
+    use ctrmml_lang_core::completion::InsertSpec;
+    use ctrmml_lang_core::CoreTextEdit;
 
     use super::*;
 

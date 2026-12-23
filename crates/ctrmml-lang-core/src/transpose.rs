@@ -12,10 +12,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::brace_state::BraceState;
-use crate::chord::chord_natural_semitones;
 use crate::doc::{CoreTextEdit, Doc, EditRange};
 use crate::key_sig::{parse_key_sig, scan_key_sig_at, KeySig};
 use crate::octave_scan::scan_brace_state_at;
+use crate::preview_note::natural_semitone;
 use crate::text_scan::comment_start;
 use crate::track_selector::{find_enclosing_track_selector, line_carries_track_mml};
 
@@ -95,9 +95,8 @@ fn spell_semitone(semi: i32, key_sig: &KeySig, direction: Direction) -> (char, &
 
     // 1. Natural match via key sig (no explicit accidental needed).
     for &letter in &NOTE_LETTERS {
-        let adjusted = (chord_natural_semitones(letter).unwrap()
-            + key_sig.get_or_zero(letter) as i32)
-            .rem_euclid(12);
+        let adjusted =
+            (natural_semitone(letter).unwrap() + key_sig.get_or_zero(letter) as i32).rem_euclid(12);
         if adjusted == semi {
             return (letter, "");
         }
@@ -105,7 +104,7 @@ fn spell_semitone(semi: i32, key_sig: &KeySig, direction: Direction) -> (char, &
 
     // 2. Natural pitch matches but key sig shifts it away → use `=`.
     for &letter in &NOTE_LETTERS {
-        if chord_natural_semitones(letter).unwrap() == semi && key_sig.get_or_zero(letter) != 0 {
+        if natural_semitone(letter).unwrap() == semi && key_sig.get_or_zero(letter) != 0 {
             return (letter, "=");
         }
     }
@@ -501,7 +500,7 @@ pub fn transpose_selection(
             }
             let effective_acc = explicit_acc.unwrap_or_else(|| key_sig.get_or_zero(letter) as i32);
             let oct = state.current_octave();
-            let midi = (oct - 1) * 12 + chord_natural_semitones(letter).unwrap() + effective_acc;
+            let midi = (oct - 1) * 12 + natural_semitone(letter).unwrap() + effective_acc;
             notes.push(NoteToken {
                 offset: note_start,
                 length: i - note_start,

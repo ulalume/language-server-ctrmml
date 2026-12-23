@@ -150,7 +150,7 @@ pub fn preview_note_at(
     })
 }
 
-fn natural_semitone(letter: char) -> Option<i32> {
+pub(crate) fn natural_semitone(letter: char) -> Option<i32> {
     Some(match letter {
         'c' => 0,
         'd' => 2,

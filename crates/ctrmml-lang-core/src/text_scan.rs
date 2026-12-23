@@ -139,7 +139,7 @@ mod tests {
     fn key_signatures_run_from_the_opener_to_the_brace() {
         assert_eq!(columns("A _{+c} c", is_in_key_sig), [4, 5, 6]);
         assert_eq!(columns("_{+c", is_in_key_sig), [2, 3, 4, 5]);
-        assert_eq!(columns("A {c/e}", is_in_key_sig), []);
+        assert!(columns("A {c/e}", is_in_key_sig).is_empty());
         assert_eq!(columns("あ_{c", is_in_key_sig), [5, 6, 7]);
     }
 
@@ -149,7 +149,7 @@ mod tests {
         assert_eq!(columns("'; a' ;", is_in_comment), [7, 8]);
         assert_eq!(columns("\"a'b\" ;", is_in_comment), [7, 8]);
         assert_eq!(columns("'a\"b' ;", is_in_comment), [7, 8]);
-        assert_eq!(columns("'open ; c", is_in_comment), []);
+        assert!(columns("'open ; c", is_in_comment).is_empty());
     }
 
     #[test]
