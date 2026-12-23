@@ -1,75 +1,35 @@
-//! Code lens enumeration.
+//! Code lenses.
 //!
-//! Emits two kinds of code lenses:
+//! - Load / Save / Play buttons on `@N fm`, `@N psg` and `@N pcm`
+//!   definitions.
+//! - The channel names (`FM1, FM2`) on every line that starts with a track
+//!   selector; no command.
 //!
-//! 1. **Instrument preview buttons** — `Load` / `Save` / `Play <channel>`
-//!    lenses anchored to `@N fm` / `@N psg` / `@N pcm` definitions. Command
-//!    IDs match what `web-ctrmml` already wires up (`mml.previewPatch`,
-//!    `mml.loadPatch`, `mml.savePatch`); other consumers (vscode-ctrmml,
-//!    zed-ctrmml) choose the icon syntax and whether file actions are useful.
-//! 2. **Track header labels** — for lines that start with a track selector
-//!    (`A`, `AB`, `*32`, …), an informational `FM1, FM2` style label so the
-//!    reader can tell which channels a section drives at a glance.
-//!
-//! Instrument lens arguments, after the 0-based header line and the type
-//! keyword (all strings):
+//! Button arguments, all strings, after the line and the type keyword:
 //!
 //! - Load: `number, keyword_line, keyword_end`
 //! - Save: `number, keyword_line, keyword_end, name`
 //! - Preview: `channel, number, keyword_line, keyword_end`
 //!
-//! `keyword_line` is the 0-based line of the type keyword and `keyword_end`
-//! the UTF-16 character just past it. `name` is the comment on the `@N`
-//! line (the patch name), empty when there is none.
+//! `keyword_end` is the UTF-16 character just past the type keyword on
+//! `keyword_line`. `name` is the comment on the `@N` line (the patch name),
+//! empty when there is none.
 
 use serde::{Deserialize, Serialize};
 
-use crate::completion::byte_offset_to_utf16_character;
-use crate::docs::CHANNEL_DESCRIPTIONS;
-use crate::instrument_header::{
-    instrument_header_at, instrument_name, InstrumentHeader, InstrumentType,
-};
-use crate::string_model::BorrowedLinesModel;
-use crate::track_selector::{parse_leading_track_selector, LineReader};
+use crate::doc::{byte_offset_to_utf16_character, Doc};
+use crate::instrument::{instrument_header_at, instrument_name, InstrumentHeader, InstrumentType};
+use crate::track_selector::parse_leading_track_selector;
 
 /// One emitted lens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CodeLens {
-    /// 0-based line index where the lens should anchor.
     pub line: u32,
-    /// Title shown in the editor.
     pub title: String,
     /// Command ID, or `None` for informational labels.
     pub command_id: Option<String>,
-    /// Stringly-typed argument list. Callers usually prepend the document
-    /// URI before sending the command to a client.
     pub arguments: Vec<String>,
-}
-
-impl CodeLens {
-    fn info(line: u32, title: impl Into<String>) -> Self {
-        Self {
-            line,
-            title: title.into(),
-            command_id: None,
-            arguments: Vec::new(),
-        }
-    }
-
-    fn cmd(
-        line: u32,
-        title: impl Into<String>,
-        command_id: impl Into<String>,
-        arguments: Vec<String>,
-    ) -> Self {
-        Self {
-            line,
-            title: title.into(),
-            command_id: Some(command_id.into()),
-            arguments,
-        }
-    }
 }
 
 /// Icon syntax to use in command titles.
@@ -123,260 +83,157 @@ impl Default for CodeLensConfig {
     }
 }
 
-/// Enumerate code lenses for `text`.
-pub fn code_lens(text: &str) -> Vec<CodeLens> {
-    code_lens_with_config(text, CodeLensConfig::default())
+const LOAD: Button = Button::file("folder-opened", "Load", "mml.loadPatch");
+const SAVE: Button = Button::file("save", "Save", "mml.savePatch");
+
+struct Button {
+    icon: &'static str,
+    label: &'static str,
+    command: &'static str,
+    /// The channel to play on; `None` for file actions.
+    channel: Option<&'static str>,
 }
 
-/// Enumerate code lenses for `text` using consumer-specific options.
-pub fn code_lens_with_config(text: &str, config: CodeLensConfig) -> Vec<CodeLens> {
-    let model = BorrowedLinesModel::from_text(text);
-    let mut out = Vec::new();
-
-    for line_number in 1..=model.get_line_count() {
-        let line_idx = line_number - 1;
-
-        if let Some(header) = instrument_header_at(&model, line_number) {
-            if let Some(ty) = header.instrument_type() {
-                let target = LensTarget::new(&model, line_number, &header, ty);
-                emit_instrument_variants(&target, config, &mut out);
-            }
-            continue;
+impl Button {
+    const fn file(icon: &'static str, label: &'static str, command: &'static str) -> Self {
+        Self {
+            icon,
+            label,
+            command,
+            channel: None,
         }
+    }
 
-        let line = model.get_line_content(line_number);
-        if let Some(selector) = parse_leading_track_selector(line) {
-            let descs: Vec<&'static str> = selector
-                .spans
-                .iter()
-                .filter_map(|span| CHANNEL_DESCRIPTIONS.get(span.track_id as usize).copied())
-                .filter(|d| *d != "Dummy")
-                .collect();
-            if !descs.is_empty() {
-                out.push(CodeLens::info(line_idx, descs.join(", ")));
+    const fn play(label: &'static str, channel: &'static str) -> Self {
+        Self {
+            icon: "play",
+            label,
+            command: "mml.previewPatch",
+            channel: Some(channel),
+        }
+    }
+}
+
+fn buttons(ty: InstrumentType) -> &'static [Button] {
+    match ty {
+        InstrumentType::Fm => &const { [LOAD, SAVE, Button::play("FM", "A")] },
+        InstrumentType::Pcm => &const { [LOAD, Button::play("pcm", "F")] },
+        InstrumentType::Psg => {
+            &const {
+                [
+                    Button::play("Square", "G"),
+                    Button::play("Noise mode=0", "J"),
+                    Button::play("Noise mode=1", "J 'mode 1'"),
+                    Button::play("Noise mode=2", "J 'mode 2'"),
+                ]
             }
+        }
+    }
+}
+
+/// The code lenses of `text`.
+pub fn code_lens(text: &str, config: CodeLensConfig) -> Vec<CodeLens> {
+    let doc = Doc::new(text);
+    let mut out = Vec::new();
+    for line in 0..doc.line_count() {
+        if let Some(header) = instrument_header_at(&doc, line) {
+            if let Some(ty) = header.instrument_type() {
+                out.extend(
+                    buttons(ty)
+                        .iter()
+                        .filter(|button| button.channel.is_some() || config.include_file_actions)
+                        .map(|button| CodeLens {
+                            line,
+                            title: config.icon_style.title(button.icon, button.label),
+                            command_id: Some(button.command.to_string()),
+                            arguments: arguments(&doc, line, &header, ty, button),
+                        }),
+                );
+            }
+        } else if let Some(selector) = parse_leading_track_selector(doc.line(line)) {
+            out.extend(selector.channel_names().map(|title| CodeLens {
+                line,
+                title,
+                command_id: None,
+                arguments: Vec::new(),
+            }));
         }
     }
     out
 }
 
-/// What an instrument lens acts on.
-struct LensTarget<'a> {
+fn arguments(
+    doc: &Doc,
     line: u32,
+    header: &InstrumentHeader,
     ty: InstrumentType,
-    number: u32,
-    /// The keyword's 0-based line and the UTF-16 character past its end.
-    keyword: (u32, u32),
-    name: &'a str,
-}
-
-impl<'a> LensTarget<'a> {
-    /// The target of `header`, whose `@N` sits on 1-based `line_number`.
-    fn new(
-        model: &'a BorrowedLinesModel,
-        line_number: u32,
-        header: &InstrumentHeader,
-        ty: InstrumentType,
-    ) -> Self {
-        let keyword_text = model.get_line_content(header.keyword_line);
-        let keyword_end = byte_offset_to_utf16_character(keyword_text, header.keyword_end());
-        Self {
-            line: line_number - 1,
-            ty,
-            number: header.number,
-            keyword: (header.keyword_line - 1, keyword_end),
-            name: instrument_name(model.get_line_content(line_number)).unwrap_or(""),
-        }
+    button: &Button,
+) -> Vec<String> {
+    let keyword_text = doc.line(header.keyword_line);
+    let keyword_end = byte_offset_to_utf16_character(keyword_text, header.keyword_end());
+    let mut args = vec![line.to_string(), ty.keyword().to_string()];
+    args.extend(button.channel.map(str::to_string));
+    args.extend([header.number, header.keyword_line, keyword_end].map(|number| number.to_string()));
+    if button.command == SAVE.command {
+        args.push(instrument_name(doc.line(line)).unwrap_or("").to_string());
     }
-
-    /// `line, type, between.., number, keyword_line, keyword_end, after..`
-    fn args(&self, between: &[&str], after: &[&str]) -> Vec<String> {
-        let mut args = vec![self.line.to_string(), self.ty.keyword().to_string()];
-        args.extend(between.iter().map(|arg| arg.to_string()));
-        args.extend([self.number, self.keyword.0, self.keyword.1].map(|n| n.to_string()));
-        args.extend(after.iter().map(|arg| arg.to_string()));
-        args
-    }
-}
-
-fn emit_instrument_variants(target: &LensTarget, config: CodeLensConfig, out: &mut Vec<CodeLens>) {
-    let line = target.line;
-    let preview = "mml.previewPatch";
-    let load = "mml.loadPatch";
-    let save = "mml.savePatch";
-    let icons = config.icon_style;
-
-    match target.ty {
-        InstrumentType::Fm => {
-            if config.include_file_actions {
-                out.push(CodeLens::cmd(
-                    line,
-                    icons.title("folder-opened", "Load"),
-                    load,
-                    target.args(&[], &[]),
-                ));
-                out.push(CodeLens::cmd(
-                    line,
-                    icons.title("save", "Save"),
-                    save,
-                    target.args(&[], &[target.name]),
-                ));
-            }
-            out.push(CodeLens::cmd(
-                line,
-                icons.title("play", "FM"),
-                preview,
-                target.args(&["A"], &[]),
-            ));
-        }
-        InstrumentType::Pcm => {
-            if config.include_file_actions {
-                out.push(CodeLens::cmd(
-                    line,
-                    icons.title("folder-opened", "Load"),
-                    load,
-                    target.args(&[], &[]),
-                ));
-            }
-            out.push(CodeLens::cmd(
-                line,
-                icons.title("play", "pcm"),
-                preview,
-                target.args(&["F"], &[]),
-            ));
-        }
-        InstrumentType::Psg => {
-            for (label, channel) in [
-                ("Square", "G"),
-                ("Noise mode=0", "J"),
-                ("Noise mode=1", "J 'mode 1'"),
-                ("Noise mode=2", "J 'mode 2'"),
-            ] {
-                out.push(CodeLens::cmd(
-                    line,
-                    icons.title("play", label),
-                    preview,
-                    target.args(&[channel], &[]),
-                ));
-            }
-        }
-    }
+    args
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn fm_definition_emits_three_variants() {
-        let text = "@1 fm\n3 4\n";
-        let lenses = code_lens(text);
-        assert_eq!(lenses.len(), 3);
-        assert!(lenses.iter().all(|l| l.line == 0));
-        let titles: Vec<&str> = lenses.iter().map(|l| l.title.as_str()).collect();
-        assert_eq!(
-            titles,
-            ["$(folder-opened) Load", "$(save) Save", "$(play) FM"]
-        );
+    fn titles(text: &str, config: CodeLensConfig) -> Vec<String> {
+        let lenses = code_lens(text, config).into_iter();
+        lenses.map(|lens| lens.title).collect()
     }
 
     #[test]
-    fn psg_definition_emits_four_play_variants() {
-        let text = "@2 psg 15 14 13\n";
-        let lenses = code_lens(text);
-        assert_eq!(lenses.len(), 4);
-        assert!(lenses
+    fn each_type_has_its_buttons() {
+        let text = "@1 fm\n3 4\n@2 psg 15\n@3\n pcm \"a.wav\"\n@4 2op 1\n@5fm\n@6 FM\n";
+        let lines: Vec<u32> = code_lens(text, CodeLensConfig::default())
             .iter()
-            .all(|l| l.command_id.as_deref() == Some("mml.previewPatch")));
-        let titles: Vec<&str> = lenses.iter().map(|l| l.title.as_str()).collect();
+            .map(|lens| lens.line)
+            .collect();
+        assert_eq!(lines, [0, 0, 0, 2, 2, 2, 2, 3, 3, 7, 7, 7]);
         assert_eq!(
-            titles,
+            titles(text, CodeLensConfig::default())[..9],
             [
+                "$(folder-opened) Load",
+                "$(save) Save",
+                "$(play) FM",
                 "$(play) Square",
                 "$(play) Noise mode=0",
                 "$(play) Noise mode=1",
                 "$(play) Noise mode=2",
+                "$(folder-opened) Load",
+                "$(play) pcm",
             ]
         );
     }
 
     #[test]
-    fn pcm_definition_emits_load_and_play() {
-        let text = "@1 pcm \"path.wav\"\n";
-        let lenses = code_lens(text);
-        let titles: Vec<&str> = lenses.iter().map(|l| l.title.as_str()).collect();
-        assert_eq!(titles, ["$(folder-opened) Load", "$(play) pcm"]);
-    }
-
-    #[test]
-    fn plain_titles_have_no_codicon_markers() {
-        let lenses = code_lens_with_config(
-            "@1 fm\n@2 psg 15 14 13\n",
-            CodeLensConfig {
-                icon_style: IconStyle::None,
-                ..CodeLensConfig::default()
-            },
-        );
-        assert!(lenses.iter().all(|lens| !lens.title.contains("$(")));
-        // Play actions keep a text glyph so the lens still reads as a button.
-        let titles: Vec<&str> = lenses.iter().map(|lens| lens.title.as_str()).collect();
+    fn options_pick_the_icons_and_drop_file_actions() {
+        let config = |icon_style, include_file_actions| CodeLensConfig {
+            icon_style,
+            include_file_actions,
+        };
         assert_eq!(
-            titles,
-            [
-                "Load",
-                "Save",
-                "▷ FM",
-                "▷ Square",
-                "▷ Noise mode=0",
-                "▷ Noise mode=1",
-                "▷ Noise mode=2",
-            ]
+            titles("@1 fm\n", config(IconStyle::None, true)),
+            ["Load", "Save", "▷ FM"]
         );
-    }
-
-    #[test]
-    fn file_actions_can_be_omitted_without_removing_preview() {
-        let lenses = code_lens_with_config(
-            "@1 fm\n@2 pcm \"path.wav\"\n",
-            CodeLensConfig {
-                include_file_actions: false,
-                ..CodeLensConfig::default()
-            },
-        );
-        assert_eq!(lenses.len(), 2);
-        assert!(lenses
-            .iter()
-            .all(|lens| lens.command_id.as_deref() == Some("mml.previewPatch")));
-        let titles: Vec<&str> = lenses.iter().map(|lens| lens.title.as_str()).collect();
-        assert_eq!(titles, ["$(play) FM", "$(play) pcm"]);
-    }
-
-    #[test]
-    fn header_rules_match_the_block_finder() {
-        // `@1fm` is not a header; `@1 FM` is.
-        assert!(code_lens("@1fm\n").is_empty());
-        let titles: Vec<String> = code_lens("@1 FM\n").into_iter().map(|l| l.title).collect();
         assert_eq!(
-            titles,
-            ["$(folder-opened) Load", "$(save) Save", "$(play) FM"]
+            titles("@1 fm\n@2 pcm\n", config(IconStyle::VsCode, false)),
+            ["$(play) FM", "$(play) pcm"]
         );
-    }
-
-    #[test]
-    fn multi_line_header_resolves() {
-        let text = "@3\n  fm\n3 4\n";
-        let lenses = code_lens(text);
-        assert!(!lenses.is_empty());
-        assert!(lenses.iter().all(|l| l.line == 0));
-        // The keyword sits on the next line.
-        assert_eq!(lenses[0].arguments, ["0", "fm", "3", "1", "4"]);
     }
 
     #[test]
     fn lens_arguments_carry_number_keyword_position_and_name() {
         // `あ` is one UTF-16 unit and three bytes.
-        let text = "@7 FM ; Bass あ\n@8\t pcm \"a.wav\"\n";
-        let lenses = code_lens(text);
+        let text = "@7 FM ; Bass あ\n@8 ;\n\t pcm \"a.wav\"\n";
+        let lenses = code_lens(text, CodeLensConfig::default());
         let args: Vec<(&str, Vec<&str>)> = lenses
             .iter()
             .map(|lens| {
@@ -392,46 +249,18 @@ mod tests {
                 ("mml.loadPatch", vec!["0", "fm", "7", "0", "5"]),
                 ("mml.savePatch", vec!["0", "fm", "7", "0", "5", "Bass あ"]),
                 ("mml.previewPatch", vec!["0", "fm", "A", "7", "0", "5"]),
-                ("mml.loadPatch", vec!["1", "pcm", "8", "1", "7"]),
-                ("mml.previewPatch", vec!["1", "pcm", "F", "8", "1", "7"]),
+                ("mml.loadPatch", vec!["1", "pcm", "8", "2", "5"]),
+                ("mml.previewPatch", vec!["1", "pcm", "F", "8", "2", "5"]),
             ]
         );
     }
 
     #[test]
-    fn track_header_emits_channel_label() {
-        let text = "AB t120\n  c d e f\n";
-        let lenses = code_lens(text);
-        let header_labels: Vec<&str> = lenses
-            .iter()
-            .filter(|l| l.command_id.is_none())
-            .map(|l| l.title.as_str())
-            .collect();
-        assert_eq!(header_labels, ["FM1, FM2"]);
-    }
-
-    #[test]
-    fn psg_track_j_labeled_as_noise() {
-        let text = "J 'mode 0' c8 d8\n";
-        let lenses = code_lens(text);
-        let labels: Vec<&str> = lenses
-            .iter()
-            .filter(|l| l.command_id.is_none())
-            .map(|l| l.title.as_str())
-            .collect();
-        assert_eq!(labels, ["Noise"]);
-    }
-
-    #[test]
-    fn macro_track_star_32_is_unlabeled() {
-        // Dummy / subroutine tracks are filtered out (no channel name).
-        let text = "*32 c4 d4\n";
-        let lenses = code_lens(text);
-        let labels: Vec<&str> = lenses
-            .iter()
-            .filter(|l| l.command_id.is_none())
-            .map(|l| l.title.as_str())
-            .collect();
-        assert!(labels.is_empty());
+    fn track_lines_show_their_channels() {
+        let text = "AB t120\n  c d\nJ 'mode 0' c\n*32 c\n";
+        assert_eq!(
+            titles(text, CodeLensConfig::default()),
+            ["FM1, FM2", "Noise"]
+        );
     }
 }

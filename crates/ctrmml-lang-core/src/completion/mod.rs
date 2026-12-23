@@ -9,19 +9,21 @@ use std::collections::{HashMap, HashSet};
 
 pub use types::{
     ArpeggioPattern, ChordStackMode, CompletionPlan, CompletionSettings, CoreCommand,
-    CoreCompletionList, CoreItem, CoreItemKind, CoreTextEdit, CursorTickData, DataPayload,
-    DataRequest, EditRange, FmPatchData, InsertFormat, InsertSpec, Pos,
+    CoreCompletionList, CoreItem, CoreItemKind, CursorTickData, DataPayload, DataRequest,
+    FmPatchData, InsertFormat, InsertSpec,
 };
+
+pub use crate::doc::{CoreTextEdit, EditRange, Pos};
 
 use crate::arpeggio::{
     chord_defs_for_arpeggio, render_chord_arpeggio_with_pattern, render_generic_arpeggio,
 };
-use crate::block_finder::{find_fm_block_at, find_psg_block_at};
 use crate::chord::{
     accidental_char, render_chord, render_generic_chord, render_generic_diatonic_dyad,
     render_stacked_chord, render_stacked_generic_chord, render_stacked_generic_diatonic_dyad,
     ChordSize, RootAccidental, CHORDS_3, CHORDS_4, DYADS,
 };
+use crate::doc::{byte_offset_to_utf16_character, utf16_character_to_byte_offset, Doc};
 use crate::docs::{
     DocEntry, AT_META, AT_META_COMPLETION_LABELS, COMMAND_COMPLETIONS, FM_DEFAULT_TEMPLATE,
     GROUP_VALUES, INSTRUMENT_TYPES, INSTRUMENT_TYPES_TRIGGER_SUGGEST, META_KEYWORDS,
@@ -29,46 +31,18 @@ use crate::docs::{
     TIMESIG_VALUES,
 };
 use crate::fill_measure::{fill_measure_edit, fill_measure_plan};
-use crate::instrument_header::{parse_at_number, strip_keyword};
+use crate::instrument::{find_block_at, parse_at_number, InstrumentType};
 use crate::key_sig::scan_key_sig_at;
 use crate::octave_scan::scan_channel_context_at;
-use crate::string_model::BorrowedLinesModel;
 use crate::text_scan::{
-    is_at_number, is_in_comment, is_in_key_sig, tokenize_outside_double_quotes,
+    is_at_number, is_in_comment, is_in_key_sig, split_outside_double_quotes, strip_keyword,
 };
 use crate::track_selector::{find_enclosing_track_selector, parse_leading_track_selector};
-use types::ProviderOutcome;
 
-/// Convert a UTF-16 character offset to a byte offset within one line.
-///
-/// Out-of-range offsets clamp to the line end. An offset in the middle of a
-/// surrogate pair clamps to the start of that scalar value.
-pub fn utf16_character_to_byte_offset(line: &str, character: u32) -> usize {
-    let target = character as usize;
-    let mut utf16 = 0usize;
-    for (byte, ch) in line.char_indices() {
-        let next = utf16 + ch.len_utf16();
-        if target < next {
-            return byte;
-        }
-        if target == next {
-            return byte + ch.len_utf8();
-        }
-        utf16 = next;
-    }
-    line.len()
-}
-
-/// Convert a byte offset within one line to a UTF-16 character offset.
-///
-/// Out-of-range offsets clamp to the line end. An offset in the middle of a
-/// UTF-8 scalar value clamps to that scalar's start.
-pub fn byte_offset_to_utf16_character(line: &str, byte_offset: usize) -> u32 {
-    let target = byte_offset.min(line.len());
-    line.char_indices()
-        .take_while(|(byte, ch)| *byte + ch.len_utf8() <= target)
-        .map(|(_, ch)| ch.len_utf16() as u32)
-        .sum()
+/// Provider flow control. An exclusive empty result still terminates the cascade.
+enum ProviderOutcome {
+    NotApplicable,
+    Exclusive(CoreCompletionList),
 }
 
 /// Return the `[A-Za-z0-9_]` run immediately before `pos` as an explicit range.
@@ -78,12 +52,7 @@ pub fn word_range_before_cursor(line: &str, pos: Pos) -> EditRange {
 }
 
 /// Run the completion cascade, requesting host data when a provider needs it.
-pub fn completion_plan(
-    text: &str,
-    pos: Pos,
-    _trigger: Option<char>,
-    settings: &CompletionSettings,
-) -> CompletionPlan {
+pub fn completion_plan(text: &str, pos: Pos, settings: &CompletionSettings) -> CompletionPlan {
     let Some(line) = line_at(text, pos.line) else {
         return done_empty();
     };
@@ -189,29 +158,28 @@ pub fn completion_plan(
 pub fn completion_resolve(
     text: &str,
     pos: Pos,
-    trigger: Option<char>,
     settings: &CompletionSettings,
     data: DataPayload,
 ) -> CoreCompletionList {
-    match completion_plan(text, pos, trigger, settings) {
+    match completion_plan(text, pos, settings) {
         CompletionPlan::Done(list) => list,
         CompletionPlan::NeedsData(DataRequest::PcmPaths) => match data {
             DataPayload::PcmPaths(paths) => resolve_pcm_paths(text, pos, paths),
-            _ => CoreCompletionList::empty(),
+            _ => CoreCompletionList::default(),
         },
         CompletionPlan::NeedsData(DataRequest::PcmFiles) => match data {
             DataPayload::PcmFiles(paths) => resolve_pcm_instruments(text, pos, paths),
-            _ => CoreCompletionList::empty(),
+            _ => CoreCompletionList::default(),
         },
         CompletionPlan::NeedsData(DataRequest::FmPatches { fragment }) => match data {
             DataPayload::FmPatches(patches) => {
                 resolve_fm_patches(text, pos, settings, fragment, &patches)
             }
-            _ => CoreCompletionList::empty(),
+            _ => CoreCompletionList::default(),
         },
         CompletionPlan::NeedsData(DataRequest::CursorTick) => match data {
             DataPayload::CursorTick(timing) => resolve_measure_fill(text, pos, timing),
-            _ => CoreCompletionList::empty(),
+            _ => CoreCompletionList::default(),
         },
     }
 }
@@ -223,7 +191,7 @@ fn line_at(text: &str, line: u32) -> Option<&str> {
 }
 
 fn done_empty() -> CompletionPlan {
-    CompletionPlan::Done(CoreCompletionList::empty())
+    CompletionPlan::Done(CoreCompletionList::default())
 }
 
 fn word_range_from_byte(line: &str, line_index: u32, cursor: usize) -> EditRange {
@@ -583,11 +551,11 @@ fn instrument_keyword_start(prefix: &str) -> Option<usize> {
 
 fn resolve_pcm_paths(text: &str, pos: Pos, paths: Vec<String>) -> CoreCompletionList {
     let Some(line) = line_at(text, pos.line) else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     let cursor = utf16_character_to_byte_offset(line, pos.character);
     let Some(context) = pcm_path_context(&line[..cursor]) else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     let suffix = if line[cursor..].starts_with('"') {
         ""
@@ -636,11 +604,11 @@ fn resolve_pcm_paths(text: &str, pos: Pos, paths: Vec<String>) -> CoreCompletion
 
 fn resolve_pcm_instruments(text: &str, pos: Pos, paths: Vec<String>) -> CoreCompletionList {
     let Some(line) = line_at(text, pos.line) else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     let cursor = utf16_character_to_byte_offset(line, pos.character);
     let Some(start) = pcm_instrument_context(&line[..cursor]) else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     let range = end_of_line_range(line, pos.line, start);
     let mut seen = HashSet::new();
@@ -710,14 +678,14 @@ fn resolve_fm_patches(
     patches: &[FmPatchData],
 ) -> CoreCompletionList {
     let Some(line) = line_at(text, pos.line) else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     let cursor = utf16_character_to_byte_offset(line, pos.character);
     let Some(context) = fm_patch_context(&line[..cursor], settings.fm_picker_hierarchy) else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     if context.fragment != fragment {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     }
     let range = end_of_line_range(line, pos.line, context.fm_end);
     let additional_edits = collect_instrument_param_edit(text, pos.line);
@@ -1011,21 +979,21 @@ fn resolve_measure_fill(
     timing: Option<CursorTickData>,
 ) -> CoreCompletionList {
     let Some(timing) = timing else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     let Some(line) = line_at(text, pos.line) else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     let cursor = utf16_character_to_byte_offset(line, pos.character);
     if cursor == 0 || line.as_bytes().get(cursor - 1) != Some(&b'|') {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     }
     // The fill goes where the typed `|` is and replaces it.
     let bar = byte_offset_to_utf16_character(line, cursor - 1);
     let Some(fill) = fill_measure_edit(text, pos.line, bar, timing.tick, timing.ppqn)
         .filter(|fill| !fill.rests.is_empty())
     else {
-        return CoreCompletionList::empty();
+        return CoreCompletionList::default();
     };
     let fill = fill.edit.new_text;
     let range = EditRange::new(
@@ -1173,11 +1141,8 @@ fn is_rate_offset_context(prefix: &str) -> bool {
     if !trimmed.ends_with(char::is_whitespace) {
         return false;
     }
-    let tokens = tokenize_outside_double_quotes(trimmed);
-    tokens.len() >= 3
-        && is_at_number(&tokens[0])
-        && tokens[1] == "pcm"
-        && tokens[2].starts_with('"')
+    let tokens: Vec<&str> = split_outside_double_quotes(trimmed).collect();
+    tokens.len() >= 3 && is_at_number(tokens[0]) && tokens[1] == "pcm" && tokens[2].starts_with('"')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1232,19 +1197,19 @@ fn chord_slot(
         return ProviderOutcome::NotApplicable;
     };
     if is_in_key_sig(line, context.letter_byte) {
-        return ProviderOutcome::Exclusive(CoreCompletionList::empty());
+        return ProviderOutcome::Exclusive(CoreCompletionList::default());
     }
 
     let line_number = line_index + 1;
-    let model = BorrowedLinesModel::from_text(text);
-    if find_fm_block_at(&model, line_number).is_some()
-        || find_psg_block_at(&model, line_number).is_some()
+    let model = Doc::new(text);
+    if find_block_at(&model, line_index, InstrumentType::Fm).is_some()
+        || find_block_at(&model, line_index, InstrumentType::Psg).is_some()
     {
-        return ProviderOutcome::Exclusive(CoreCompletionList::empty());
+        return ProviderOutcome::Exclusive(CoreCompletionList::default());
     }
 
-    let selector = find_enclosing_track_selector(&model, line_number);
-    let channel_count = selector.as_ref().map_or(0, |value| value.spans.len());
+    let selector = find_enclosing_track_selector(&model, line_index);
+    let channel_count = selector.as_ref().map_or(0, |(value, _)| value.spans.len());
     let allow_two = channel_count != 3 && channel_count != 4;
     let allow_three = channel_count != 2 && channel_count != 4;
     let allow_four = channel_count != 2 && channel_count != 3;
@@ -1479,7 +1444,7 @@ fn arpeggio_slot(
     };
 
     let line_number = line_index + 1;
-    let model = BorrowedLinesModel::from_text(text);
+    let model = Doc::new(text);
     let key_sig = scan_key_sig_at(&model, line_number, cursor as u32 + 1);
     // §3.1-12/§3.1-22: arpeggio output is invariant under a uniform starting
     // octave shift, so avoid the channel-context scan and use a constant base.
@@ -1586,7 +1551,6 @@ mod tests {
         match completion_plan(
             text,
             Pos { line: 0, character },
-            None,
             &CompletionSettings::default(),
         ) {
             CompletionPlan::Done(list) => list,
@@ -1659,7 +1623,6 @@ mod tests {
                     line: 0,
                     character: fm_text.len() as u32,
                 },
-                None,
                 &hierarchy,
             ),
             CompletionPlan::NeedsData(DataRequest::FmPatches {
@@ -1673,7 +1636,6 @@ mod tests {
                     line: 0,
                     character: 6,
                 },
-                None,
                 &CompletionSettings::default(),
             ),
             CompletionPlan::NeedsData(DataRequest::PcmFiles)
@@ -1685,7 +1647,6 @@ mod tests {
                     line: 0,
                     character: 14,
                 },
-                Some('/'),
                 &CompletionSettings::default(),
             ),
             CompletionPlan::NeedsData(DataRequest::PcmPaths)
@@ -1697,7 +1658,6 @@ mod tests {
                     line: 0,
                     character: 5,
                 },
-                Some('|'),
                 &CompletionSettings::default(),
             ),
             CompletionPlan::NeedsData(DataRequest::CursorTick)
@@ -1710,7 +1670,6 @@ mod tests {
                     line: 0,
                     character: 6,
                 },
-                None,
                 &CompletionSettings::default(),
             ),
             CompletionPlan::NeedsData(_)
@@ -1726,7 +1685,6 @@ mod tests {
                     line: 0,
                     character: 9,
                 },
-                None,
                 &CompletionSettings::default(),
             ),
             CompletionPlan::NeedsData(DataRequest::CursorTick)
@@ -1739,7 +1697,6 @@ mod tests {
             completion_plan(
                 text,
                 Pos { line: 1, character },
-                Some('|'),
                 &CompletionSettings::default(),
             )
         };
@@ -1753,7 +1710,6 @@ mod tests {
                     line: 1,
                     character: 10,
                 },
-                Some('|'),
                 &CompletionSettings::default(),
                 DataPayload::CursorTick(Some(CursorTickData { tick, ppqn: 48 })),
             )
@@ -1770,7 +1726,6 @@ mod tests {
                 line: 0,
                 character: 5,
             },
-            None,
             &CompletionSettings::default(),
             DataPayload::PcmFiles(Vec::new()),
         );
@@ -1794,7 +1749,6 @@ mod tests {
         let flat = completion_resolve(
             text,
             position,
-            Some(' '),
             &CompletionSettings::default(),
             DataPayload::FmPatches(vec![patch.clone()]),
         );
@@ -1805,7 +1759,6 @@ mod tests {
         let collapsed = completion_resolve(
             text,
             position,
-            Some(' '),
             &hierarchy,
             DataPayload::FmPatches(vec![patch]),
         );
@@ -1838,7 +1791,6 @@ mod tests {
                 line: 0,
                 character: stale_text.len() as u32,
             },
-            None,
             &hierarchy,
             DataPayload::FmPatches(vec![patch.clone()]),
         );
@@ -1866,7 +1818,6 @@ mod tests {
                 line: 0,
                 character: matching_text.len() as u32,
             },
-            None,
             &hierarchy,
             DataPayload::FmPatches(vec![patch]),
         );
@@ -1892,7 +1843,6 @@ mod tests {
                 line: 0,
                 character: 6,
             },
-            Some(' '),
             &CompletionSettings::default(),
             DataPayload::FmPatches(vec![
                 patch("", "@1 fm\n  1\n"),
@@ -1928,7 +1878,6 @@ mod tests {
                 line: 0,
                 character: 6,
             },
-            Some(' '),
             &hierarchy,
             DataPayload::FmPatches(vec![
                 FmPatchData {
@@ -1967,7 +1916,6 @@ mod tests {
                 line: 0,
                 character: 6,
             },
-            Some(' '),
             &hierarchy,
             DataPayload::FmPatches(vec![
                 FmPatchData {
@@ -2633,7 +2581,6 @@ mod tests {
                 line: 9999,
                 character: 0,
             },
-            None,
             &CompletionSettings::default(),
         ) {
             CompletionPlan::Done(list) => {
@@ -2709,7 +2656,6 @@ mod tests {
                 line: 0,
                 character: 2,
             },
-            None,
             &settings,
             DataPayload::PcmPaths(vec!["kick.wav".to_string()]),
         );

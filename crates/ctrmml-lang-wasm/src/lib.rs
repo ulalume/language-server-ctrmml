@@ -1,9 +1,10 @@
 //! JavaScript API of `ctrmml-lang-core`. Lines are 0-based and columns are
-//! 0-based UTF-16 units, except where noted.
+//! 0-based UTF-16 units.
+
 use ctrmml_lang_core as core;
 use ctrmml_lang_core::{
-    byte_offset_to_utf16_character as to16, utf16_character_to_byte_offset as to8,
-    BorrowedLinesModel, LineReader as _,
+    byte_offset_to_utf16_character as to16, utf16_character_to_byte_offset as to8, Direction, Doc,
+    EditRange, InstrumentType, Pos,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use wasm_bindgen::prelude::*;
@@ -29,7 +30,7 @@ pub fn docs() -> Js {
 
 #[wasm_bindgen(js_name = hoverAt, unchecked_return_type = "HoverInfo | null")]
 pub fn hover_at(text: &str, line: u32, character: u32) -> Js {
-    out(&core::hover_at_utf16(text, line, character))
+    out(&core::hover_at(text, line, character))
 }
 
 #[wasm_bindgen(js_name = definitionAt, unchecked_return_type = "EditRange | null")]
@@ -47,7 +48,7 @@ pub fn code_lens(
     text: &str,
     #[wasm_bindgen(unchecked_param_type = "CodeLensConfig")] config: JsValue,
 ) -> Js {
-    out(&core::code_lens_with_config(text, arg(config)?))
+    out(&core::code_lens(text, arg(config)?))
 }
 
 #[wasm_bindgen(js_name = completionPlan, unchecked_return_type = "CompletionPlan")]
@@ -55,13 +56,11 @@ pub fn completion_plan(
     text: &str,
     line: u32,
     character: u32,
-    trigger: &str,
     #[wasm_bindgen(unchecked_param_type = "CompletionSettings")] settings: JsValue,
 ) -> Js {
     out(&core::completion_plan(
         text,
-        core::Pos { line, character },
-        trigger.chars().next(),
+        Pos { line, character },
         &arg(settings)?,
     ))
 }
@@ -71,14 +70,12 @@ pub fn completion_resolve(
     text: &str,
     line: u32,
     character: u32,
-    trigger: &str,
     #[wasm_bindgen(unchecked_param_type = "CompletionSettings")] settings: JsValue,
     #[wasm_bindgen(unchecked_param_type = "DataPayload")] data: JsValue,
 ) -> Js {
     out(&core::completion_resolve(
         text,
-        core::Pos { line, character },
-        trigger.chars().next(),
+        Pos { line, character },
         &arg(settings)?,
         arg(data)?,
     ))
@@ -101,17 +98,10 @@ pub fn build_preview_mml(
 
 #[wasm_bindgen(js_name = previewNoteAt, unchecked_return_type = "PreviewNoteHit | null")]
 pub fn preview_note_at(text: &str, line: u32, character: u32, typed: &str) -> Js {
-    let model = BorrowedLinesModel::from_text(text);
-    let row = model.get_line_content(line + 1);
     out(&typed
         .chars()
         .next()
-        .and_then(|c| core::preview_note_at(text, line, to8(row, character) as u32, c))
-        .map(|mut hit| {
-            hit.pulse_start = to16(row, hit.pulse_start as usize);
-            hit.pulse_end = to16(row, hit.pulse_end as usize);
-            hit
-        }))
+        .and_then(|typed| core::preview_note_at(text, line, character, typed)))
 }
 
 #[wasm_bindgen(js_name = cursorContext, unchecked_return_type = "CursorContext")]
@@ -146,17 +136,19 @@ pub fn psg_tokens(text: &str) -> Js {
 
 #[wasm_bindgen(js_name = findFmBlockAt, unchecked_return_type = "InstrumentBlock | null")]
 pub fn find_fm_block_at(text: &str, line: u32) -> Js {
-    out(&core::find_fm_block_at(
-        &BorrowedLinesModel::from_text(text),
+    out(&core::find_block_at(
+        &Doc::new(text),
         line,
+        InstrumentType::Fm,
     ))
 }
 
 #[wasm_bindgen(js_name = findPsgBlockAt, unchecked_return_type = "InstrumentBlock | null")]
 pub fn find_psg_block_at(text: &str, line: u32) -> Js {
-    out(&core::find_psg_block_at(
-        &BorrowedLinesModel::from_text(text),
+    out(&core::find_block_at(
+        &Doc::new(text),
         line,
+        InstrumentType::Psg,
     ))
 }
 
@@ -172,39 +164,22 @@ pub fn parse_leading_track_selector(line: &str) -> Js {
     }))
 }
 
-/// Lines and columns are 1-based.
-#[wasm_bindgen(unchecked_return_type = "TransposeEdit | null")]
+#[wasm_bindgen(unchecked_return_type = "CoreTextEdit | null")]
 pub fn transpose(
     text: &str,
     start_line: u32,
-    start_column: u32,
+    start_character: u32,
     end_line: u32,
-    end_column: u32,
+    end_character: u32,
     up: bool,
 ) -> Js {
-    let model = BorrowedLinesModel::from_text(text);
-    let b = |line, col: u32| to8(model.get_line_content(line), col - 1) as u32 + 1;
-    let u = |line, col: u32| to16(model.get_line_content(line), col as usize - 1) + 1;
-    let sel = core::Selection {
-        start_line_number: start_line,
-        start_column: b(start_line, start_column),
-        end_line_number: end_line,
-        end_column: b(end_line, end_column),
-    };
-    out(&core::transpose_selection(
-        &model,
-        sel,
-        if up {
-            core::Direction::Up
-        } else {
-            core::Direction::Down
-        },
-    )
-    .map(|mut e| {
-        e.start_column = u(e.start_line_number, e.start_column);
-        e.end_column = u(e.end_line_number, e.end_column);
-        e
-    }))
+    let pos = |line, character| Pos { line, character };
+    let range = EditRange::new(
+        pos(start_line, start_character),
+        pos(end_line, end_character),
+    );
+    let direction = if up { Direction::Up } else { Direction::Down };
+    out(&core::transpose_selection(text, range, direction))
 }
 
 #[wasm_bindgen(js_name = utf16Column)]

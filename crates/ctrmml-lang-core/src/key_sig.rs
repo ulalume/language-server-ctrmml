@@ -7,8 +7,8 @@
 //!   note letters on top of the current signature. Example: `+cfg` sharpens
 //!   C/F/G; `-b` flats B; `=f` naturalises F.
 
-use crate::text_scan::floor_char_boundary;
-use crate::track_selector::{parse_leading_track_selector, LineReader};
+use crate::doc::Doc;
+use crate::track_selector::parse_leading_track_selector;
 
 /// Accidental offset (in semitones) per natural letter (`'a'`..=`'g'`).
 ///
@@ -52,20 +52,10 @@ impl KeySig {
         }
     }
 
-    /// Builder-style setter — useful in tests.
-    #[inline]
+    #[cfg(test)]
     pub fn with(mut self, letter: char, acc: i8) -> Self {
         self.set(letter, acc);
         self
-    }
-
-    /// Iterate `(letter, accidental)` pairs for letters with an explicit
-    /// entry. Letters are yielded in `'a'..='g'` order.
-    pub fn iter(&self) -> impl Iterator<Item = (char, i8)> + '_ {
-        self.offsets
-            .iter()
-            .enumerate()
-            .filter_map(|(i, slot)| slot.map(|v| ((b'a' + i as u8) as char, v)))
     }
 
     #[inline]
@@ -180,7 +170,7 @@ pub fn parse_key_sig(content: &str, current: &KeySig) -> KeySig {
 /// cursor" and ignored.
 ///
 /// Port of `scanKeySigAt` in `web-ctrmml/src/mml/key-sig.ts`.
-pub fn scan_key_sig_at(model: &dyn LineReader, line_number: u32, column: u32) -> KeySig {
+pub fn scan_key_sig_at(model: &Doc, line_number: u32, column: u32) -> KeySig {
     // Collected newest-first across the document; we replay them in
     // document-forward order at the end.
     let mut commands: Vec<String> = Vec::new();
@@ -188,7 +178,7 @@ pub fn scan_key_sig_at(model: &dyn LineReader, line_number: u32, column: u32) ->
 
     let mut ln = line_number;
     loop {
-        let line_text = model.get_line_content(ln);
+        let line_text = model.line(ln - 1);
         let end_raw = if ln == line_number {
             (column.saturating_sub(1) as usize).min(line_text.len())
         } else {
@@ -204,7 +194,7 @@ pub fn scan_key_sig_at(model: &dyn LineReader, line_number: u32, column: u32) ->
         };
         // `column` is a 1-based byte offset, but a caller may pass a UTF-16
         // editor column; clamp so the `&str` slice can't split a codepoint.
-        let end = floor_char_boundary(line_text, end);
+        let end = line_text.floor_char_boundary(end);
         let segment = &line_text[..end];
 
         if !done {
@@ -272,7 +262,6 @@ fn collect_keysig_blocks(segment: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::string_model::LinesModel;
 
     // ---------- scale_for_name -------------------------------------------------
 
@@ -420,7 +409,7 @@ mod tests {
     #[test]
     fn scan_finds_keysig_on_current_line_before_cursor() {
         // Cursor at column 12 (after `_{+c} `).
-        let model = LinesModel(vec!["A _{+c} cdefg".into()]);
+        let model = Doc::new("A _{+c} cdefg");
         let sig = scan_key_sig_at(&model, 1, 12);
         assert_eq!(sig.get_or_zero('c'), 1);
     }
@@ -428,7 +417,7 @@ mod tests {
     #[test]
     fn scan_ignores_keysig_after_cursor() {
         // Cursor at column 3 (right after "A "). The _{+c} comes after.
-        let model = LinesModel(vec!["A _{+c} cdefg".into()]);
+        let model = Doc::new("A _{+c} cdefg");
         let sig = scan_key_sig_at(&model, 1, 3);
         assert_eq!(sig.get_or_zero('c'), 0);
     }
@@ -437,7 +426,7 @@ mod tests {
     fn scan_scale_name_blocks_earlier_modifiers() {
         // Earlier line sets +c; later block resets to F major. Effective at
         // end is F major (no c-sharp).
-        let model = LinesModel(vec!["A _{+c} cdefg".into(), "  _{F} cdefg".into()]);
+        let model = Doc::new("A _{+c} cdefg\n  _{F} cdefg");
         let sig = scan_key_sig_at(&model, 2, 20);
         assert_eq!(sig.get_or_zero('c'), 0);
         assert_eq!(sig.get_or_zero('b'), -1);
@@ -445,7 +434,7 @@ mod tests {
 
     #[test]
     fn scan_modifiers_stack_across_lines() {
-        let model = LinesModel(vec!["A _{+c} cdefg".into(), "  _{-b} cdefg".into()]);
+        let model = Doc::new("A _{+c} cdefg\n  _{-b} cdefg");
         let sig = scan_key_sig_at(&model, 2, 20);
         assert_eq!(sig.get_or_zero('c'), 1);
         assert_eq!(sig.get_or_zero('b'), -1);
@@ -454,21 +443,21 @@ mod tests {
     #[test]
     fn scan_stops_at_track_boundary() {
         // The +c is in a different track; we shouldn't pick it up.
-        let model = LinesModel(vec!["A _{+c} cdefg".into(), "B cdefg".into()]);
+        let model = Doc::new("A _{+c} cdefg\nB cdefg");
         let sig = scan_key_sig_at(&model, 2, 8);
         assert_eq!(sig.get_or_zero('c'), 0);
     }
 
     #[test]
     fn scan_ignores_keysig_in_comment() {
-        let model = LinesModel(vec!["A cdefg ; _{+c}".into()]);
+        let model = Doc::new("A cdefg ; _{+c}");
         let sig = scan_key_sig_at(&model, 1, 16);
         assert_eq!(sig.get_or_zero('c'), 0);
     }
 
     #[test]
     fn scan_picks_latest_block_on_a_line() {
-        let model = LinesModel(vec!["A _{+c} cd _{-b} ef".into()]);
+        let model = Doc::new("A _{+c} cd _{-b} ef");
         let sig = scan_key_sig_at(&model, 1, 20);
         assert_eq!(sig.get_or_zero('c'), 1);
         assert_eq!(sig.get_or_zero('b'), -1);
@@ -476,7 +465,7 @@ mod tests {
 
     #[test]
     fn scan_default_when_no_blocks() {
-        let model = LinesModel(vec!["A cdefg".into()]);
+        let model = Doc::new("A cdefg");
         let sig = scan_key_sig_at(&model, 1, 8);
         for letter in ['c', 'd', 'e', 'f', 'g', 'a', 'b'] {
             assert_eq!(sig.get_or_zero(letter), 0);

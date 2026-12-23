@@ -63,7 +63,7 @@ fn check_case(id: &str, case: &Value) {
     let settings = serde_json::from_value(settings).unwrap();
     let expect = &case["expect"];
 
-    let plan = completion_plan(doc, pos, None, &settings);
+    let plan = completion_plan(doc, pos, &settings);
     let needs = match json!(plan)["needs"].take() {
         Value::Object(request) => json!(request.keys().next()),
         request => request,
@@ -77,7 +77,7 @@ fn check_case(id: &str, case: &Value) {
         (CompletionPlan::Done(list), _) => list,
         (_, Some(data)) => {
             let data = serde_json::from_value(data.clone()).unwrap();
-            completion_resolve(doc, pos, None, &settings, data)
+            completion_resolve(doc, pos, &settings, data)
         }
         (_, None) => return assert_eq!(expect.as_object().unwrap().len(), 1, "{id}"),
     };

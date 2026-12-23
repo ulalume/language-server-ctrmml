@@ -9,17 +9,15 @@
 
 use serde::Serialize;
 
-use crate::completion::{byte_offset_to_utf16_character, utf16_character_to_byte_offset};
+use crate::doc::{Doc, EditRange, Pos};
 use crate::docs::{self, DocEntry};
-use crate::instrument_header::{
+use crate::instrument::{
     instrument_header_at, instrument_header_for_keyword_line, InstrumentHeader,
 };
-use crate::string_model::BorrowedLinesModel;
 use crate::text_scan::{
-    double_quote_bounds, is_at_number, is_in_comment, is_in_key_sig, is_ws, single_quote_bounds,
-    whitespace_token_at,
+    is_at_number, is_in_comment, is_in_key_sig, is_ws, quote_bounds, whitespace_token_at,
 };
-use crate::track_selector::{parse_leading_track_selector, LineReader};
+use crate::track_selector::parse_leading_track_selector;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
@@ -28,7 +26,7 @@ pub struct HoverInfo {
     /// 0-based line index that contains the hover. Always the same as the
     /// input line; included to keep call sites symmetric with range types.
     pub line: u32,
-    /// 0-based column range in UTF-8 bytes within the line.
+    /// 0-based UTF-16 columns within the line.
     pub start: u32,
     pub end: u32,
     /// The `docs_json` table of the shown entry (`"commands"`,
@@ -66,17 +64,6 @@ impl Hit {
         self.source = Some((table, key));
         self
     }
-
-    fn into_info(self, line: u32) -> HoverInfo {
-        HoverInfo {
-            markdown: self.markdown,
-            line,
-            start: self.start as u32,
-            end: self.end as u32,
-            table: self.source.map(|(table, _)| table),
-            key: self.source.map(|(_, key)| key),
-        }
-    }
 }
 
 /// The first `table` entry for `key`, when it carries documentation.
@@ -94,39 +81,34 @@ fn command_hit(key: &str, start: usize, end: usize) -> Option<Hit> {
 // Public entry points
 // ---------------------------------------------------------------------------
 
-/// Resolve a hover for `text` at zero-based `(line, col)`, where `col` is a
-/// UTF-8 byte offset within the line.
-pub fn hover_at(text: &str, line: u32, col: u32) -> Option<HoverInfo> {
-    let doc = BorrowedLinesModel::from_text(text);
-    if line >= doc.get_line_count() {
+/// The help for what is at 0-based `line` and UTF-16 `character`.
+pub fn hover_at(text: &str, line: u32, character: u32) -> Option<HoverInfo> {
+    let doc = Doc::new(text);
+    if line >= doc.line_count() {
         return None;
     }
     let line_idx = line as usize;
-    let col_usize = col as usize;
-    let line_content = line_at(&doc, line_idx);
+    let line_content = doc.line(line);
+    let col = doc.column(Pos { line, character });
 
-    if is_in_comment(line_content, col_usize) {
+    if is_in_comment(line_content, col) {
         return None;
     }
 
-    let hit = two_op_hover(&doc, line_idx, col_usize)
-        .or_else(|| fm_hover(&doc, line_idx, col_usize))
-        .or_else(|| psg_hover(&doc, line_idx, col_usize))
-        .or_else(|| track_hit(line_content, col_usize))
-        .or_else(|| hover_hit_line(line_content, col_usize))?;
-    Some(hit.into_info(line))
-}
-
-/// [`hover_at`] with the column and the returned range in UTF-16 code
-/// units, as LSP and Monaco count them.
-pub fn hover_at_utf16(text: &str, line: u32, character: u32) -> Option<HoverInfo> {
-    let doc = BorrowedLinesModel::from_text(text);
-    let line_text = doc.get_line_content(line.saturating_add(1));
-    let col = utf16_character_to_byte_offset(line_text, character);
-    let mut info = hover_at(text, line, col as u32)?;
-    info.start = byte_offset_to_utf16_character(line_text, info.start as usize);
-    info.end = byte_offset_to_utf16_character(line_text, info.end as usize);
-    Some(info)
+    let hit = two_op_hover(&doc, line_idx, col)
+        .or_else(|| fm_hover(&doc, line_idx, col))
+        .or_else(|| psg_hover(&doc, line_idx, col))
+        .or_else(|| track_hit(line_content, col))
+        .or_else(|| hover_hit_line(line_content, col))?;
+    let EditRange { start, end } = doc.range(line, hit.start, hit.end);
+    Some(HoverInfo {
+        markdown: hit.markdown,
+        line,
+        start: start.character,
+        end: end.character,
+        table: hit.source.map(|(table, _)| table),
+        key: hit.source.map(|(_, key)| key),
+    })
 }
 
 /// Format `(label, body)` into the same markdown shape used by the web
@@ -169,7 +151,7 @@ fn hover_hit_line(line: &str, col: usize) -> Option<Hit> {
 
     // Platform command — cover the whole quoted form so `'mode 1'`,
     // `'lfo 0 5'` etc. show as a single hover region.
-    if let Some((sq_start, sq_end)) = single_quote_bounds(line, col) {
+    if let Some((sq_start, sq_end)) = quote_bounds(line, col, '\'') {
         if let Some(entry) = platform_command_at_inner(line, sq_start, sq_end) {
             return Some(Hit::entry("platform_commands", entry, sq_start, sq_end + 1));
         }
@@ -186,7 +168,7 @@ fn hover_hit_line(line: &str, col: usize) -> Option<Hit> {
     }
 
     // PCM sample path (inside double quotes after `@N pcm`).
-    if let Some((dq_start, dq_end)) = double_quote_bounds(line, col) {
+    if let Some((dq_start, dq_end)) = quote_bounds(line, col, '"') {
         if dq_start + 1 < dq_end {
             let prefix = line.get(..dq_start)?.trim_end();
             let tokens: Vec<&str> = prefix.split_whitespace().collect();
@@ -625,41 +607,37 @@ fn strip_at_number(line: &str, numbers: Vec<NumberSpan>) -> Vec<NumberSpan> {
     numbers
 }
 
-fn line_at<'a>(doc: &'a BorrowedLinesModel, line_idx: usize) -> &'a str {
-    doc.get_line_content(line_idx as u32 + 1)
+fn line_at<'a>(doc: &Doc<'a>, line_idx: usize) -> &'a str {
+    doc.line(line_idx as u32)
 }
 
 /// The `@N <keyword>` header written on the single line `line_idx`.
 fn definition_header<'a>(
-    doc: &'a BorrowedLinesModel,
+    doc: &Doc<'a>,
     line_idx: usize,
     keyword: &str,
 ) -> Option<InstrumentHeader<'a>> {
-    let line_number = line_idx as u32 + 1;
+    let line_number = line_idx as u32;
     instrument_header_at(doc, line_number)
         .filter(|header| header.keyword_line == line_number && header.is(keyword))
 }
 
 /// The header whose `keyword` stands alone on `line_idx`, below a bare `@N`.
 fn keyword_line_header<'a>(
-    doc: &'a BorrowedLinesModel,
+    doc: &Doc<'a>,
     line_idx: usize,
     keyword: &str,
 ) -> Option<InstrumentHeader<'a>> {
-    instrument_header_for_keyword_line(doc, line_idx as u32 + 1).filter(|header| header.is(keyword))
+    instrument_header_for_keyword_line(doc, line_idx as u32).filter(|header| header.is(keyword))
 }
 
 /// Scan upward from `line_idx` for the `@N` line of a `<keyword>` header.
-fn find_instrument_anchor(
-    doc: &BorrowedLinesModel,
-    line_idx: usize,
-    keyword: &str,
-) -> Option<usize> {
+fn find_instrument_anchor(doc: &Doc, line_idx: usize, keyword: &str) -> Option<usize> {
     for idx in (0..=line_idx).rev() {
         let line = line_at(doc, idx);
         let trimmed = line.trim_start();
         if trimmed.starts_with('@') {
-            return instrument_header_at(doc, idx as u32 + 1)
+            return instrument_header_at(doc, idx as u32)
                 .filter(|header| header.is(keyword))
                 .map(|_| idx);
         }
@@ -670,7 +648,7 @@ fn find_instrument_anchor(
     None
 }
 
-fn fm_operator_index(doc: &BorrowedLinesModel, anchor: usize, line_idx: usize) -> Option<usize> {
+fn fm_operator_index(doc: &Doc, anchor: usize, line_idx: usize) -> Option<usize> {
     let mut count = 0usize;
     for idx in (anchor + 1)..=line_idx {
         let line = line_at(doc, idx);
@@ -696,7 +674,7 @@ fn fm_operator_index(doc: &BorrowedLinesModel, anchor: usize, line_idx: usize) -
 
 const FM_10_KEYS: [&str; 10] = ["AR", "DR", "SR", "RR", "SL", "TL", "KS", "ML", "DT", "SSG"];
 
-fn fm_hover(doc: &BorrowedLinesModel, line_idx: usize, col: usize) -> Option<Hit> {
+fn fm_hover(doc: &Doc, line_idx: usize, col: usize) -> Option<Hit> {
     let line = line_at(doc, line_idx);
     let trimmed = line.trim_start();
     if trimmed.is_empty() || trimmed.starts_with(';') {
@@ -763,7 +741,7 @@ fn fm_hover(doc: &BorrowedLinesModel, line_idx: usize, col: usize) -> Option<Hit
     Some(Hit::new(&label, entry.doc, n.start, n.end).from("fm_params", entry.key))
 }
 
-fn two_op_hover(doc: &BorrowedLinesModel, line_idx: usize, col: usize) -> Option<Hit> {
+fn two_op_hover(doc: &Doc, line_idx: usize, col: usize) -> Option<Hit> {
     let line = line_at(doc, line_idx);
     let trimmed = line.trim_start();
     if trimmed.is_empty() || trimmed.starts_with(';') {
@@ -794,7 +772,7 @@ fn two_op_hover(doc: &BorrowedLinesModel, line_idx: usize, col: usize) -> Option
     Some(Hit::entry("two_op_params", entry, n.start, n.end))
 }
 
-fn psg_hover(doc: &BorrowedLinesModel, line_idx: usize, col: usize) -> Option<Hit> {
+fn psg_hover(doc: &Doc, line_idx: usize, col: usize) -> Option<Hit> {
     let line = line_at(doc, line_idx);
     let trimmed = line.trim_start();
     if trimmed.is_empty() || trimmed.starts_with(';') {
@@ -1117,7 +1095,7 @@ mod tests {
     #[test]
     fn utf16_hover_counts_columns_after_japanese_text() {
         // `あ` is one UTF-16 unit and three bytes.
-        let info = hover_at_utf16("A 'あ' @1 c", 0, 7).expect("hover on @1");
+        let info = hover_at("A 'あ' @1 c", 0, 7).expect("hover on @1");
         assert_eq!(span(&info), (6, 8));
         assert!(info.markdown.starts_with("`@<num>`"));
     }

@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::completion::{byte_offset_to_utf16_character, EditRange, Pos};
+use crate::doc::{Doc, EditRange};
 
 /// The JSON report of `ctrmml-cmd check --json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -33,7 +33,7 @@ pub struct CheckMessage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Error,
@@ -54,26 +54,19 @@ pub struct CheckDiagnostic {
 /// Messages with empty text are dropped. A message spans at least one
 /// character.
 pub fn check_report_to_diagnostics(text: &str, report: &CheckReport) -> Vec<CheckDiagnostic> {
-    let lines = split_lines(text);
+    let doc = Doc::new(text);
     let errors = report.errors.iter().map(|msg| (msg, Severity::Error));
     let warnings = report.warnings.iter().map(|msg| (msg, Severity::Warning));
     errors
         .chain(warnings)
         .filter(|(msg, _)| !msg.message.trim().is_empty())
         .map(|(msg, severity)| {
-            let line_idx = msg.line.saturating_sub(1);
-            let line = lines.get(line_idx as usize).copied().unwrap_or("");
-            let start = floor_char_boundary(line, msg.col.saturating_sub(1) as usize);
-            let end = if line.is_empty() {
-                start
-            } else {
-                ceil_char_boundary(line, start + msg.length.max(1) as usize)
-            };
+            let start = msg.col.saturating_sub(1) as usize;
             CheckDiagnostic {
                 severity,
                 message: msg.message.clone(),
                 code: (!msg.code.trim().is_empty()).then(|| msg.code.clone()),
-                range: utf16_range(line, line_idx, start, end),
+                range: char_range(&doc, msg.line.saturating_sub(1), start, msg.length),
             }
         })
         .collect()
@@ -81,7 +74,7 @@ pub fn check_report_to_diagnostics(text: &str, report: &CheckReport) -> Vec<Chec
 
 /// A sounding event's position: 0-based line and 0-based byte column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub struct PlaybackPosition {
     pub line: u32,
     pub col: u32,
@@ -90,57 +83,25 @@ pub struct PlaybackPosition {
 /// One-character UTF-16 ranges for `positions`, without repeats. Positions
 /// past the last line are dropped.
 pub fn playback_ranges(text: &str, positions: &[PlaybackPosition]) -> Vec<EditRange> {
-    let lines = split_lines(text);
+    let doc = Doc::new(text);
     let mut seen = Vec::new();
-    let mut out = Vec::new();
-    for pos in positions {
-        let Some(line) = lines.get(pos.line as usize) else {
-            continue;
-        };
-        if seen.contains(pos) {
-            continue;
+    for position in positions {
+        if position.line < doc.line_count() && !seen.contains(position) {
+            seen.push(*position);
         }
-        seen.push(*pos);
-        let start = floor_char_boundary(line, pos.col as usize);
-        let end = ceil_char_boundary(line, start + 1);
-        out.push(utf16_range(line, pos.line, start, end));
     }
-    out
-}
-
-fn split_lines(text: &str) -> Vec<&str> {
-    text.split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    seen.iter()
+        .map(|position| char_range(&doc, position.line, position.col as usize, 1))
         .collect()
 }
 
-fn floor_char_boundary(line: &str, index: usize) -> usize {
-    let mut index = index.min(line.len());
-    while !line.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
-}
-
-fn ceil_char_boundary(line: &str, index: usize) -> usize {
-    let mut index = index.min(line.len());
-    while !line.is_char_boundary(index) {
-        index += 1;
-    }
-    index
-}
-
-fn utf16_range(line: &str, line_idx: u32, start: usize, end: usize) -> EditRange {
-    EditRange::new(
-        Pos {
-            line: line_idx,
-            character: byte_offset_to_utf16_character(line, start),
-        },
-        Pos {
-            line: line_idx,
-            character: byte_offset_to_utf16_character(line, end),
-        },
-    )
+/// `length` bytes from byte column `start`, widened to whole characters and
+/// to at least one.
+fn char_range(doc: &Doc, index: u32, start: usize, length: u32) -> EditRange {
+    let line = doc.line(index);
+    let start = line.floor_char_boundary(start);
+    let end = line.ceil_char_boundary(start + length.max(1) as usize);
+    doc.range(index, start, end)
 }
 
 #[cfg(test)]
@@ -157,19 +118,6 @@ mod tests {
         }
     }
 
-    fn range(line: u32, start: u32, end: u32) -> EditRange {
-        EditRange::new(
-            Pos {
-                line,
-                character: start,
-            },
-            Pos {
-                line,
-                character: end,
-            },
-        )
-    }
-
     #[test]
     fn check_columns_after_japanese_text_count_utf16_units() {
         // ctrmml-cmd reports the `]` of `A 'あ' c ] e` at byte column 11.
@@ -179,7 +127,7 @@ mod tests {
         };
         let diagnostics = check_report_to_diagnostics("A 'あ' c ] e\n", &report);
         assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].range, range(0, 8, 9));
+        assert_eq!(diagnostics[0].range, EditRange::at(0, 8, 9));
         assert_eq!(diagnostics[0].severity, Severity::Error);
         assert_eq!(diagnostics[0].code.as_deref(), Some("parse_error"));
     }
@@ -199,7 +147,7 @@ mod tests {
         assert_eq!(diagnostics.len(), 2);
         assert_eq!(diagnostics[0].severity, Severity::Error);
         assert_eq!(diagnostics[1].severity, Severity::Warning);
-        assert_eq!(diagnostics[1].range, range(1, 0, 2));
+        assert_eq!(diagnostics[1].range, EditRange::at(1, 0, 2));
         assert_eq!(diagnostics[1].code, None);
     }
 
@@ -210,7 +158,7 @@ mod tests {
             warnings: Vec::new(),
         };
         let diagnostics = check_report_to_diagnostics("A 'あ'", &report);
-        assert_eq!(diagnostics[0].range, range(0, 3, 4));
+        assert_eq!(diagnostics[0].range, EditRange::at(0, 3, 4));
     }
 
     #[test]
@@ -220,8 +168,8 @@ mod tests {
             warnings: Vec::new(),
         };
         let diagnostics = check_report_to_diagnostics("A c\n", &report);
-        assert_eq!(diagnostics[0].range, range(0, 0, 3));
-        assert_eq!(diagnostics[1].range, range(8, 0, 0));
+        assert_eq!(diagnostics[0].range, EditRange::at(0, 0, 3));
+        assert_eq!(diagnostics[1].range, EditRange::at(8, 0, 0));
     }
 
     #[test]
@@ -233,7 +181,7 @@ mod tests {
         ];
         assert_eq!(
             playback_ranges("A 'あ' c d\n", &positions),
-            [range(0, 6, 7)]
+            [EditRange::at(0, 6, 7)]
         );
     }
 }

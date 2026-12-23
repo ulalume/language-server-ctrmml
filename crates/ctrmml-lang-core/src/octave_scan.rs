@@ -8,7 +8,8 @@
 //! channel; outside braces they affect every channel.
 
 use crate::brace_state::BraceState;
-use crate::track_selector::{parse_leading_track_selector, LineReader};
+use crate::doc::Doc;
+use crate::track_selector::parse_leading_track_selector;
 
 const DEFAULT_OCTAVE: i32 = 6;
 
@@ -30,7 +31,7 @@ pub struct ChannelContext {
 /// knows it (typically from
 /// [`crate::track_selector::find_enclosing_track_selector_at`]).
 pub fn scan_channel_context_at(
-    model: &dyn LineReader,
+    model: &Doc,
     line_number: u32,
     column: u32,
     num_channels: usize,
@@ -51,7 +52,7 @@ pub fn scan_channel_context_at(
 /// that only need the per-channel octaves can use the thin
 /// [`scan_channel_context_at`] wrapper instead.
 pub fn scan_brace_state_at(
-    model: &dyn LineReader,
+    model: &Doc,
     line_number: u32,
     column: u32,
     num_channels: usize,
@@ -60,7 +61,7 @@ pub fn scan_brace_state_at(
     let track_line = track_line.unwrap_or_else(|| {
         let mut ln = line_number;
         loop {
-            if parse_leading_track_selector(model.get_line_content(ln)).is_some() {
+            if parse_leading_track_selector(model.line(ln - 1)).is_some() {
                 return ln;
             }
             if ln == 1 {
@@ -73,7 +74,7 @@ pub fn scan_brace_state_at(
     let mut state = BraceState::new(num_channels, DEFAULT_OCTAVE);
 
     for ln in track_line..=line_number {
-        let line = model.get_line_content(ln);
+        let line = model.line(ln - 1);
         let bytes = line.as_bytes();
         let end_col = if ln == line_number {
             (column.saturating_sub(1) as usize).min(bytes.len())
@@ -174,7 +175,6 @@ fn parse_leading_digits(bytes: &[u8]) -> Option<(i32, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::string_model::LinesModel;
 
     /// Parse `"...|..."` where `|` marks the cursor, returning the
     /// stripped text plus 1-based (line, col).
@@ -196,13 +196,13 @@ mod tests {
 
     fn scan(input: &str, num_channels: usize) -> Vec<i32> {
         let (text, line, col) = cursor(input);
-        let model = LinesModel::new(text.split('\n'));
+        let model = Doc::new(&text);
         scan_channel_context_at(&model, line, col, num_channels, None).octaves
     }
 
     fn ctx(input: &str, num_channels: usize) -> ChannelContext {
         let (text, line, col) = cursor(input);
-        let model = LinesModel::new(text.split('\n'));
+        let model = Doc::new(&text);
         scan_channel_context_at(&model, line, col, num_channels, None)
     }
 
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn honors_explicit_track_line_hint() {
-        let model = LinesModel::new(["; header only", "ABC o4", ""]);
+        let model = Doc::new("; header only\nABC o4\n");
         let got = scan_channel_context_at(&model, 3, 1, 3, Some(2));
         assert_eq!(
             got,
