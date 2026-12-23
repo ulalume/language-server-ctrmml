@@ -35,13 +35,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             os_name: macos
             arch: arm64
             archive_ext: tar.gz
             bin_ext: ""
-          - os: macos-15
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             os_name: macos
             arch: x64
