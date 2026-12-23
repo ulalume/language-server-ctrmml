@@ -46,8 +46,8 @@ pub use fill_measure::{
 };
 pub use hover::{hover_at, HoverInfo};
 pub use instrument::{
-    build_preview_mml, extract_instrument_block, find_block_at, ExtractedBlock, InstrumentBlock,
-    InstrumentType,
+    build_preview_mml, extract_instrument_block, find_block_at, pcm_paths, ExtractedBlock,
+    InstrumentBlock, InstrumentType,
 };
 pub use preview_note::{cursor_context, preview_note_at, CursorContext, PreviewNoteHit};
 pub use psg_tokens::{psg_tokens, PsgToken, PsgTokenKind};

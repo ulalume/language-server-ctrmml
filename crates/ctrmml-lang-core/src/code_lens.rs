@@ -1,7 +1,7 @@
 //! Code lenses.
 //!
-//! - Load / Save / Play buttons on `@N fm`, `@N psg` and `@N pcm`
-//!   definitions.
+//! - Load / Save / Play buttons on `@N fm`, `@N 2op`, `@N psg` and
+//!   `@N pcm` definitions.
 //! - The channel names (`FM1, FM2`) on every line that starts with a track
 //!   selector; no command.
 //!
@@ -117,6 +117,7 @@ impl Button {
 fn buttons(ty: InstrumentType) -> &'static [Button] {
     match ty {
         InstrumentType::Fm => &const { [LOAD, SAVE, Button::play("FM", "A")] },
+        InstrumentType::TwoOp => &const { [Button::play("2op", "A")] },
         InstrumentType::Pcm => &const { [LOAD, Button::play("pcm", "F")] },
         InstrumentType::Psg => {
             &const {
@@ -196,9 +197,9 @@ mod tests {
             .iter()
             .map(|lens| lens.line)
             .collect();
-        assert_eq!(lines, [0, 0, 0, 2, 2, 2, 2, 3, 3, 7, 7, 7]);
+        assert_eq!(lines, [0, 0, 0, 2, 2, 2, 2, 3, 3, 5, 7, 7, 7]);
         assert_eq!(
-            titles(text, CodeLensConfig::default())[..9],
+            titles(text, CodeLensConfig::default())[..10],
             [
                 "$(folder-opened) Load",
                 "$(save) Save",
@@ -209,6 +210,7 @@ mod tests {
                 "$(play) Noise mode=2",
                 "$(folder-opened) Load",
                 "$(play) pcm",
+                "$(play) 2op",
             ]
         );
     }

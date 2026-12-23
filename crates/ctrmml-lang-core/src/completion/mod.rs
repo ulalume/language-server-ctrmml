@@ -257,8 +257,10 @@ fn meta_values(text: &str) -> Option<&'static [DocEntry]> {
 fn is_after_pcm_file(text: &str) -> bool {
     let tokens: Vec<&str> = split_outside_double_quotes(text).collect();
     text.ends_with(char::is_whitespace)
-        && matches!(tokens[..], [number, "pcm", file, ..]
-            if is_at_number(number) && file.starts_with('"'))
+        && matches!(tokens[..], [number, keyword, file, ..]
+            if is_at_number(number)
+                && keyword.eq_ignore_ascii_case("pcm")
+                && file.starts_with('"'))
 }
 
 /// The end of the type `keyword` after a leading `@N`.
@@ -503,6 +505,7 @@ mod tests {
             ("@1 pcm \"a", "PcmPaths"),
             ("@1 pcm \"a b.wav\"", "PcmFiles"),
             ("@1 pcm \"a b.wav\" ", "rate=<num>/2 \"\""),
+            ("@1 PCM \"a.wav\" ", "rate=<num>/2 \"\""),
             ("@1 pcm \"a.wav\" rate=1 ", "rate=<num>/2 \"\""),
             ("@1 pcm \"a.wav\" r", "PcmFiles"),
             // Platform commands, in single quotes only.

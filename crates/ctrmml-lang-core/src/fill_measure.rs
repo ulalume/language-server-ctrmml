@@ -11,6 +11,9 @@ use crate::doc::{CoreTextEdit, Doc, EditRange, Pos};
 use crate::instrument::{find_block_at, InstrumentType};
 use crate::track_selector::track_at;
 
+/// The longest measure to fill.
+const MAX_WHOLE_NOTES: u32 = 32;
+
 /// A `numerator / denominator` time signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
@@ -30,10 +33,12 @@ impl TimeSignature {
         })
     }
 
-    /// Ticks in one measure; `None` when that is 0 or out of range.
+    /// Ticks in one measure; `None` when that is 0 or over
+    /// [`MAX_WHOLE_NOTES`].
     fn measure_ticks(self, ppqn: u32) -> Option<u32> {
-        let ticks = ppqn.checked_mul(4)?.checked_mul(self.numerator)? / self.denominator;
-        (ticks > 0).then_some(ticks)
+        let whole = ppqn.checked_mul(4)?;
+        let ticks = whole.checked_mul(self.numerator)? / self.denominator;
+        (ticks > 0 && ticks <= whole.saturating_mul(MAX_WHOLE_NOTES)).then_some(ticks)
     }
 }
 
@@ -222,7 +227,11 @@ mod tests {
     #[test]
     fn an_empty_or_oversized_measure_has_no_fill() {
         assert_eq!(fill_measure_edit("A c\n", 0, 3, 0, 0), None);
-        assert_eq!(inserted("#timesig 4294967295/1\nA c\n", 1, 3, 0), None);
+        for numerator in ["33", "400000", "4294967295"] {
+            let text = format!("#timesig {numerator}/1\nA c |\n");
+            assert_eq!(inserted(&text, 1, 5, 0), None, "{numerator}");
+        }
+        assert!(inserted("#timesig 32/1\nA c |\n", 1, 5, 0).is_some());
     }
 
     #[test]

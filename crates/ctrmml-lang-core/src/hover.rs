@@ -6,7 +6,9 @@ use serde::Serialize;
 
 use crate::doc::{Doc, EditRange, Pos};
 use crate::docs::{all_docs, command_entry, find_entry, DocEntry};
-use crate::instrument::{instrument_header_at, instrument_header_for_keyword_line};
+use crate::instrument::{
+    definition_around, instrument_header_at, instrument_header_for_keyword_line,
+};
 use crate::lexer::{Command, Lexer};
 use crate::text_scan::{
     digits_len, is_at_number, is_in_comment, quote_bounds, whitespace_token_at,
@@ -248,12 +250,8 @@ fn keyword_end(doc: &Doc, line: u32, keyword: &str) -> Option<usize> {
 
 /// The line of the `@N` whose `keyword` definition goes on at `line`.
 fn definition_above(doc: &Doc, line: u32, keyword: &str) -> Option<u32> {
-    let start = (0..line).rev().find(|&index| {
-        let text = doc.line(index);
-        text.trim_start().starts_with(['@', '#']) || parse_leading_track_selector(text).is_some()
-    })?;
-    let header = instrument_header_at(doc, start)?;
-    header.is(keyword).then_some(start)
+    let (start, header) = definition_around(doc, line)?;
+    (start < line && header.is(keyword)).then_some(start)
 }
 
 fn fm_hit(doc: &Doc, line: u32, column: usize) -> Option<Hit> {
