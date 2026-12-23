@@ -14,12 +14,7 @@ pub use types::{
 };
 
 use crate::doc::{Doc, EditRange, Pos};
-use crate::docs::{
-    DocEntry, AT_META, AT_META_COMPLETION_LABELS, COMMAND_COMPLETIONS, GROUP_VALUES,
-    INSTRUMENT_TYPES, INSTRUMENT_TYPES_TRIGGER_SUGGEST, META_KEYWORDS,
-    META_KEYWORDS_TRIGGER_SUGGEST, OPTION_VALUES, PLATFORM_COMMANDS, PLATFORM_VALUES, RATE_OFFSET,
-    TIMESIG_VALUES,
-};
+use crate::docs::{all_docs, DocEntry};
 use crate::fill_measure::{fill_measure_edit, fill_measure_plan};
 use crate::instrument::parse_at_number;
 use crate::text_scan::{
@@ -157,7 +152,7 @@ fn context(text: &str, cursor: &Cursor, settings: &CompletionSettings) -> Contex
     }
     if is_in_platform_command(prefix) {
         let range = cursor.range_after(|ch| ch == '\'' || ch.is_whitespace());
-        let entries = PLATFORM_COMMANDS.iter();
+        let entries = all_docs().platform_commands.iter();
         let entries = entries.filter(|entry| !entry.key.starts_with('_'));
         return Context::Done(table(entries, CoreItemKind::Function, range).into());
     }
@@ -175,7 +170,11 @@ fn context(text: &str, cursor: &Cursor, settings: &CompletionSettings) -> Contex
         return Context::Done(meta_keywords(cursor.range_from(column - keyword.len())).into());
     }
     if is_after_pcm_file(trimmed) {
-        let items = table(RATE_OFFSET, CoreItemKind::Property, cursor.word_range());
+        let items = table(
+            &all_docs().rate_offset,
+            CoreItemKind::Property,
+            cursor.word_range(),
+        );
         return Context::Done(items.into());
     }
     if let Some(start) = instrument_keyword_end(prefix, "fm") {
@@ -199,8 +198,10 @@ fn context(text: &str, cursor: &Cursor, settings: &CompletionSettings) -> Contex
         if name.contains(|ch: char| ch.is_whitespace() || ch.is_ascii_digit()) {
             return empty();
         }
-        let labels = AT_META_COMPLETION_LABELS.iter();
-        let entries = labels.filter_map(|label| AT_META.iter().find(|entry| entry.label == *label));
+        let docs = all_docs();
+        let labels = docs.at_meta_completion_labels.iter();
+        let entries =
+            labels.filter_map(|label| docs.at_meta.iter().find(|entry| entry.label == *label));
         let range = cursor.range_after(|ch| ch == '@');
         return Context::Done(table(entries, CoreItemKind::Struct, range).into());
     }
@@ -215,7 +216,7 @@ fn context(text: &str, cursor: &Cursor, settings: &CompletionSettings) -> Contex
     }
     let range = cursor.word_range();
     Context::Done(CoreCompletionList {
-        items: table(COMMAND_COMPLETIONS, CoreItemKind::Function, range),
+        items: table(&all_docs().commands, CoreItemKind::Function, range),
         is_incomplete: true,
     })
 }
@@ -244,10 +245,10 @@ fn is_in_pcm_path(prefix: &str) -> bool {
 fn meta_values(text: &str) -> Option<&'static [DocEntry]> {
     let keyword = &text[..text.find(char::is_whitespace)?];
     Some(match keyword {
-        "#platform" => PLATFORM_VALUES,
-        "#option" => OPTION_VALUES,
-        "#timesig" => TIMESIG_VALUES,
-        "#group" => GROUP_VALUES,
+        "#platform" => &all_docs().platform_values,
+        "#option" => &all_docs().option_values,
+        "#timesig" => &all_docs().timesig_values,
+        "#group" => &all_docs().group_values,
         _ => return None,
     })
 }
@@ -276,7 +277,8 @@ fn is_instrument_type(prefix: &str) -> bool {
         .and_then(|rest| rest.strip_prefix(' '))
         .is_some_and(|rest| {
             let typed = rest.trim_start();
-            INSTRUMENT_TYPES
+            all_docs()
+                .instrument_types
                 .iter()
                 .any(|entry| entry.key.starts_with(typed))
         })
@@ -319,7 +321,7 @@ fn table<'a>(
     let entries = entries.into_iter().enumerate();
     entries
         .map(|(index, entry)| {
-            let mut item = CoreItem::new(entry.label, kind, entry.insert, range);
+            let mut item = CoreItem::new(&entry.label, kind, &entry.insert, range);
             if entry.insert.contains('$') {
                 item.insert.format = InsertFormat::Snippet;
             }
@@ -343,17 +345,19 @@ fn trigger_suggest(items: &mut [CoreItem], labels: &[&str]) {
 
 /// `range` starts after the `#`.
 fn meta_keywords(range: EditRange) -> Vec<CoreItem> {
-    let mut items = table(META_KEYWORDS, CoreItemKind::Keyword, range);
-    for (item, entry) in items.iter_mut().zip(META_KEYWORDS) {
+    let docs = all_docs();
+    let mut items = table(&docs.meta_keywords, CoreItemKind::Keyword, range);
+    for (item, entry) in items.iter_mut().zip(&docs.meta_keywords) {
         item.insert.text = entry.key.trim_start_matches('#').to_string();
     }
-    trigger_suggest(&mut items, META_KEYWORDS_TRIGGER_SUGGEST);
+    trigger_suggest(&mut items, docs.meta_keywords_trigger_suggest);
     items
 }
 
 fn instrument_types(range: EditRange) -> Vec<CoreItem> {
-    let mut items = table(INSTRUMENT_TYPES, CoreItemKind::TypeParameter, range);
-    trigger_suggest(&mut items, INSTRUMENT_TYPES_TRIGGER_SUGGEST);
+    let docs = all_docs();
+    let mut items = table(&docs.instrument_types, CoreItemKind::TypeParameter, range);
+    trigger_suggest(&mut items, docs.instrument_types_trigger_suggest);
     items
 }
 

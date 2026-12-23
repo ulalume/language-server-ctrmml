@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use super::{kind_of_file, CoreCommand, CoreItem, CoreItemKind, Cursor, FmPatchData, InsertFormat};
 use crate::doc::{CoreTextEdit, Doc, EditRange, Pos};
-use crate::docs::FM_DEFAULT_TEMPLATE;
+use crate::docs::all_docs;
 
 /// Column `start` is the end of the `fm` keyword. With `hierarchy` the files
 /// come first and the patches of one file, the `fragment`, after it.
@@ -110,7 +110,8 @@ fn file_item(path: &str, patch_count: usize, range: EditRange) -> CoreItem {
 
 fn template_item(range: EditRange) -> CoreItem {
     let label = "Default FM template";
-    let mut item = CoreItem::new(label, CoreItemKind::Snippet, FM_DEFAULT_TEMPLATE, range);
+    let template = all_docs().fm_default_template;
+    let mut item = CoreItem::new(label, CoreItemKind::Snippet, template, range);
     item.insert.format = InsertFormat::Snippet;
     item.detail = Some("template".to_string());
     item.filter_text = Some(label.to_ascii_lowercase());

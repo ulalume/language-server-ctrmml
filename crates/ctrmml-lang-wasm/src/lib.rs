@@ -25,7 +25,7 @@ pub fn version() -> String {
 
 #[wasm_bindgen(unchecked_return_type = "AllDocs")]
 pub fn docs() -> Js {
-    out(&core::docs::all_docs())
+    out(core::docs::all_docs())
 }
 
 #[wasm_bindgen(js_name = hoverAt, unchecked_return_type = "HoverInfo | null")]
