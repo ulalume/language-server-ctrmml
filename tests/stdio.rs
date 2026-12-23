@@ -1,0 +1,339 @@
+//! Drives the server binary over stdio with a scripted `ctrmml-cmd`.
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Reports one check error, plays two highlights and logs what it is sent.
+const FAKE_CTRMML_CMD: &str = r#"#!/bin/sh
+log="$(dirname "$0")/log"
+echo "$*" >> "$log"
+case "$1" in
+  check) cat > /dev/null
+    echo '{"errors":[{"message":"bad note","line":1,"col":3,"length":1,"code":"x"}],"warnings":[]}' ;;
+  find-cursor-tick) cat > /dev/null
+    echo '{"cursor_tick":72,"ppqn":24}' ;;
+  export) cat > /dev/null
+    for out; do :; done
+    echo data > "$out" ;;
+  play)
+    echo '{"type":"highlight","ticks":0,"positions":[{"line":0,"col":2}]}'
+    while read -r line; do echo "stdin $line" >> "$log"; done ;;
+esac
+"#;
+
+struct Server {
+    child: Child,
+    stdin: ChildStdin,
+    messages: Receiver<Value>,
+    seen: Vec<Value>,
+    next_id: u64,
+    dir: TempDir,
+}
+
+impl Server {
+    fn start(client: &str, capabilities: Value) -> (Self, Value) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let command = dir.path().join("ctrmml-cmd");
+        std::fs::write(&command, FAKE_CTRMML_CMD).expect("write script");
+        std::fs::set_permissions(&command, PermissionsExt::from_mode(0o755)).expect("chmod");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ctrmml-lsp"))
+            .env("HOME", dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start server");
+        let stdin = child.stdin.take().expect("stdin");
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let (sender, messages) = channel();
+        std::thread::spawn(move || {
+            while let Some(message) = read_message(&mut stdout) {
+                if sender.send(message).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut server = Self {
+            child,
+            stdin,
+            messages,
+            seen: Vec::new(),
+            next_id: 0,
+            dir,
+        };
+        let result = server.request(
+            "initialize",
+            json!({
+                "processId": null,
+                "rootUri": server.uri(""),
+                "clientInfo": { "name": client },
+                "capabilities": capabilities,
+                "initializationOptions": { "command_path": command },
+            }),
+        );
+        server.notify("initialized", json!({}));
+        (server, result)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn uri(&self, name: &str) -> String {
+        format!("file://{}", self.path(name).display())
+    }
+
+    fn send(&mut self, message: Value) {
+        let body = message.to_string();
+        write!(self.stdin, "Content-Length: {}\r\n\r\n{body}", body.len()).expect("send");
+        self.stdin.flush().expect("flush");
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let response = self.wait(|message| message["id"] == id && message.get("method").is_none());
+        assert!(response.get("error").is_none(), "{method}: {response}");
+        response["result"].clone()
+    }
+
+    /// The first message not yet returned that matches, waiting for it.
+    fn wait(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(index) = self.seen.iter().position(&matches) {
+                return self.seen.remove(index);
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(left) {
+                Ok(message) => self.seen.push(message),
+                Err(error) => panic!("{error}; seen: {:?}", self.seen),
+            }
+        }
+    }
+
+    /// Waits until the published diagnostics have exactly these sources.
+    fn wait_sources(&mut self, sources: &[&str]) -> Value {
+        self.wait(|message| {
+            message["method"] == "textDocument/publishDiagnostics"
+                && message["params"]["diagnostics"]
+                    .as_array()
+                    .is_some_and(|all| all.iter().map(|d| &d["source"]).eq(sources))
+        })
+    }
+
+    fn wait_log(&self, line: &str) {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            let log = std::fs::read_to_string(self.path("log")).unwrap_or_default();
+            if log.lines().any(|logged| logged == line) {
+                return;
+            }
+            assert!(Instant::now() < end, "no `{line}` in:\n{log}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn open(&mut self, name: &str, text: &str) -> Value {
+        let uri = self.uri(name);
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": {
+                "uri": uri, "languageId": "ctrmml", "version": 1, "text": text,
+            }}),
+        );
+        json!({ "uri": uri })
+    }
+
+    fn command(&mut self, command: &str, arguments: Value) -> Value {
+        self.request(
+            "workspace/executeCommand",
+            json!({ "command": command, "arguments": arguments }),
+        )
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn read_message(reader: &mut impl BufRead) -> Option<Value> {
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        match line.trim_end().split_once(": ") {
+            Some(("Content-Length", value)) => length = value.parse().ok()?,
+            Some(_) => {}
+            None => break,
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+#[test]
+fn a_session_answers_requests_and_shuts_down() {
+    let (mut server, init) = Server::start("Visual Studio Code", json!({}));
+    let capabilities = &init["capabilities"];
+    assert_eq!(capabilities["textDocumentSync"]["change"], 1);
+    let commands = capabilities["executeCommandProvider"]["commands"]
+        .as_array()
+        .expect("commands");
+    assert!(commands.contains(&json!("ctrmml.play")));
+    assert!(!commands.contains(&json!("mml.previewPatch")));
+
+    let document = server.open("song.mml", "A o4 cdef\n@1 fm\n");
+    let published = server.wait_sources(&["ctrmml-check"]);
+    assert_eq!(published["params"]["uri"], document["uri"]);
+    assert_eq!(
+        published["params"]["diagnostics"][0]["range"]["start"],
+        json!({ "line": 0, "character": 2 })
+    );
+
+    let at = |line, character| json!({ "textDocument": document, "position": { "line": line, "character": character } });
+    let hover = server.request("textDocument/hover", at(0, 2));
+    assert_eq!(hover["contents"]["kind"], "markdown");
+    let symbols = server.request(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": document }),
+    );
+    assert_eq!(symbols.as_array().map(Vec::len), Some(2));
+
+    server.notify("textDocument/didClose", json!({ "textDocument": document }));
+    server.wait_sources(&[]);
+
+    server.request("shutdown", Value::Null);
+}
+
+#[test]
+fn playback_marks_the_document_until_stopped() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    let document = server.open("song.mml", "A c\n");
+    server.wait_sources(&["ctrmml-check"]);
+
+    server.command("ctrmml.playFromCursor", json!([document["uri"], 0, 2]));
+    server.wait_sources(&["ctrmml-check", "ctrmml-playback"]);
+    let path = server.path("song.mml");
+    server.wait_log(&format!(
+        "play --stdin --path {} --follow --hot-reload --start 1:3",
+        path.display()
+    ));
+    server.wait_log("stdin UPDATE 4");
+
+    server.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": document["uri"], "version": 2 },
+            "contentChanges": [{ "text": "A cd\n" }],
+        }),
+    );
+    server.wait_log("stdin UPDATE 5");
+
+    server.command("ctrmml.stop", json!([]));
+    server.wait_sources(&["ctrmml-check"]);
+}
+
+#[test]
+fn commands_report_to_the_user() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    let document = server.open("song.mml", "A c\n");
+
+    server.command("ctrmml.exportVgm", json!([document["uri"]]));
+    let message = server.wait(|message| message["method"] == "window/showMessage");
+    assert_eq!(
+        message["params"],
+        json!({ "type": 3, "message": "exported song.vgm" })
+    );
+    assert!(server.path("song.vgm").is_file());
+
+    server.command("mml.savePatch", json!([document["uri"], 0, "fm", "/x.dmp"]));
+    let message = server.wait(|message| message["method"] == "window/showMessage");
+    assert_eq!(message["params"]["type"], 1);
+
+    let formats = server.command("ctrmml.patchFormats", json!([]));
+    assert!(formats.as_array().is_some_and(|all| !all.is_empty()));
+}
+
+#[test]
+fn a_fill_measure_action_gets_its_edit_on_resolve() {
+    let resolve = json!({ "textDocument": { "codeAction": {
+        "dataSupport": true, "resolveSupport": { "properties": ["edit"] },
+    }}});
+    let (mut server, _) = Server::start("Zed", resolve);
+    let document = server.open("song.mml", "A o4 cde\n");
+    let cursor = json!({ "line": 0, "character": 8 });
+    let actions = server.request(
+        "textDocument/codeAction",
+        json!({
+            "textDocument": document,
+            "range": { "start": cursor, "end": cursor },
+            "context": { "diagnostics": [] },
+        }),
+    );
+    let fill = actions
+        .as_array()
+        .and_then(|all| all.iter().find(|action| action.get("data").is_some()))
+        .expect("fill-measure action")
+        .clone();
+    assert!(fill.get("edit").is_none());
+    let resolved = server.request("codeAction/resolve", fill);
+    let uri = document["uri"].as_str().expect("uri");
+    assert_eq!(resolved["edit"]["changes"][uri][0]["newText"], "r4 |");
+}
+
+#[test]
+fn changed_configuration_is_pulled_and_applied() {
+    let capabilities = json!({ "workspace": { "configuration": true } });
+    let (mut server, _) = Server::start("Zed", capabilities);
+    let document = server.open("song.mml", "A o4 \n");
+    server.notify(
+        "workspace/didChangeConfiguration",
+        json!({ "settings": null }),
+    );
+    let request = server.wait(|message| message["method"] == "workspace/configuration");
+    assert_eq!(request["params"]["items"], json!([{ "section": "ctrmml" }]));
+    server.send(json!({
+        "jsonrpc": "2.0", "id": request["id"], "result": [{ "arpeggio_enabled": true }],
+    }));
+
+    let end = Instant::now() + TIMEOUT;
+    loop {
+        server.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": document["uri"], "version": 2 },
+                "contentChanges": [{ "text": "A o4 c\n" }],
+            }),
+        );
+        let list = server.request(
+            "textDocument/completion",
+            json!({ "textDocument": document, "position": { "line": 0, "character": 6 } }),
+        );
+        if list.to_string().contains("rpeggio") {
+            break;
+        }
+        assert!(Instant::now() < end, "no arpeggio completions: {list}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

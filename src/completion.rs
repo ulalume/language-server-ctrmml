@@ -60,11 +60,11 @@ mod tests {
 
     #[test]
     fn relative_path_prefers_document_directory() {
-        let root = PathBuf::from("/workspace");
-        let uri = "file:///workspace/songs/demo.mml";
-        let path = PathBuf::from("/workspace/assets/kick.wav");
+        let root = PathBuf::from(if cfg!(windows) { "C:/w" } else { "/w" });
+        let uri = url::Url::from_file_path(root.join("songs/demo.mml")).expect("file URL");
+        let path = root.join("assets/kick.wav");
         assert_eq!(
-            relative_completion_path(&path, uri, &[root]).as_deref(),
+            relative_completion_path(&path, uri.as_str(), &[root]).as_deref(),
             Some("../assets/kick.wav")
         );
     }
