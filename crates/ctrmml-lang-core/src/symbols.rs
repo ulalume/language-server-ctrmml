@@ -1,20 +1,11 @@
 //! Definitions and the document outline.
-//!
-//! Positions are 0-based lines and UTF-16 characters.
 
 use serde::Serialize;
 
-use crate::block_finder::find_block_at;
-use crate::completion::{
-    byte_offset_to_utf16_character, utf16_character_to_byte_offset, EditRange, Pos,
-};
-use crate::docs::CHANNEL_DESCRIPTIONS;
-use crate::instrument_header::{
-    instrument_header_at, instrument_name, parse_at_number, strip_keyword,
-};
-use crate::string_model::BorrowedLinesModel;
-use crate::text_scan::{is_in_comment, token_at};
-use crate::track_selector::{parse_leading_track_selector, LineReader};
+use crate::doc::{Doc, EditRange, Pos};
+use crate::instrument::{find_block_at, instrument_header_at, instrument_name};
+use crate::text_scan::{digits_len, ends_name, indent, is_in_comment, strip_keyword, token_at};
+use crate::track_selector::parse_leading_track_selector;
 
 /// Definition prefixes, longest first: `@E1`, `@M1`, `@P1` tables, `@1`
 /// instruments and `*1` tracks.
@@ -24,36 +15,28 @@ const DEFINITION_PREFIXES: [&str; 5] = ["@E", "@M", "@P", "@", "*"];
 /// position: the first line that starts with it, followed by whitespace,
 /// `;` or the end of the line. Returns the defining name's range.
 pub fn definition_at(text: &str, line: u32, character: u32) -> Option<EditRange> {
-    let model = BorrowedLinesModel::from_text(text);
-    let content = model.get_line_content(line.saturating_add(1));
-    let col = utf16_character_to_byte_offset(content, character);
-    if is_in_comment(content, col) {
+    let doc = Doc::new(text);
+    let content = doc.line(line);
+    let column = doc.column(Pos { line, character });
+    if is_in_comment(content, column) {
         return None;
     }
-    let (token, _, _) = token_at(content, col)?;
-    let prefix = DEFINITION_PREFIXES.into_iter().find(|prefix| {
-        token
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_digit()))
+    let (token, _, _) = token_at(content, column)?;
+    let name = DEFINITION_PREFIXES.into_iter().find_map(|prefix| {
+        let digits = digits_len(token.strip_prefix(prefix)?);
+        (digits > 0).then(|| &token[..prefix.len() + digits])
     })?;
-    let digits_len = token[prefix.len()..]
-        .bytes()
-        .take_while(u8::is_ascii_digit)
-        .count();
-    let name = &token[..prefix.len() + digits_len];
 
-    (1..=model.get_line_count()).find_map(|number| {
-        let content = model.get_line_content(number);
-        let start = content.len() - content.trim_start().len();
+    (0..doc.line_count()).find_map(|index| {
+        let content = doc.line(index);
+        let start = indent(content);
         let after = strip_keyword(&content[start..], name)?;
-        if !after.is_empty() && !after.starts_with(|ch: char| ch.is_whitespace() || ch == ';') {
-            return None;
-        }
-        Some(span(content, number - 1, start, start + name.len()))
+        ends_name(after).then(|| doc.range(index, start, start + name.len()))
     })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[serde(rename_all = "lowercase")]
 pub enum SymbolKind {
     /// `#title`, `#platform`, …
@@ -68,6 +51,7 @@ pub enum SymbolKind {
 
 /// One outline entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct DocumentSymbol {
     pub name: String,
     pub detail: Option<String>,
@@ -81,151 +65,79 @@ pub struct DocumentSymbol {
 /// The document's definitions in order: meta lines, instruments, envelope
 /// tables and the first line of each distinct track selector.
 pub fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
-    let model = BorrowedLinesModel::from_text(text);
-    let mut out = Vec::new();
-    let mut tracks_seen: Vec<&str> = Vec::new();
-    for number in 1..=model.get_line_count() {
-        let line = model.get_line_content(number);
-        let index = number - 1;
-        let start = line.len() - line.trim_start().len();
-        let trimmed = &line[start..];
-
-        if let Some(selector) = parse_leading_track_selector(line) {
-            let name = &line[..selector.end];
-            if tracks_seen.contains(&name) {
-                continue;
-            }
-            tracks_seen.push(name);
-            let channels: Vec<&str> = selector
-                .spans
-                .iter()
-                .filter_map(|span| CHANNEL_DESCRIPTIONS.get(span.track_id as usize).copied())
-                .filter(|description| *description != "Dummy")
-                .collect();
-            out.push(DocumentSymbol {
-                name: name.to_string(),
-                detail: (!channels.is_empty()).then(|| channels.join(", ")),
-                kind: SymbolKind::Track,
-                range: whole_line(line, index),
-                selection_range: span(line, index, 0, selector.end),
-            });
-        } else if trimmed.starts_with('#') {
-            let end = start + trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
-            let value = line[end..].trim();
-            out.push(DocumentSymbol {
+    let doc = Doc::new(text);
+    let mut tracks: Vec<&str> = Vec::new();
+    (0..doc.line_count())
+        .filter_map(|index| {
+            let line = doc.line(index);
+            let start = indent(line);
+            let trimmed = &line[start..];
+            let symbol = |kind, end, detail| DocumentSymbol {
                 name: line[start..end].to_string(),
-                detail: (!value.is_empty()).then(|| value.to_string()),
-                kind: SymbolKind::Meta,
-                range: whole_line(line, index),
-                selection_range: span(line, index, start, end),
-            });
-        } else if let Some(header) = instrument_header_at(&model, number) {
-            let end_line = header
-                .instrument_type()
-                .and_then(|ty| find_block_at(&model, number, ty))
-                .map_or(header.keyword_line, |block| block.end_line);
-            let detail = match (header.keyword, instrument_name(line)) {
-                ("", None) => None,
-                ("", Some(comment)) => Some(comment.to_string()),
-                (keyword, None) => Some(keyword.to_string()),
-                (keyword, Some(comment)) => Some(format!("{keyword} {comment}")),
-            };
-            let name_end = parse_at_number(line).map_or(line.len(), |(_, end)| end);
-            let last = model.get_line_content(end_line);
-            out.push(DocumentSymbol {
-                name: line[start..name_end].to_string(),
                 detail,
-                kind: SymbolKind::Instrument,
-                range: EditRange::new(
-                    Pos {
-                        line: index,
-                        character: 0,
-                    },
-                    Pos {
-                        line: end_line - 1,
-                        character: byte_offset_to_utf16_character(last, last.len()),
-                    },
-                ),
-                selection_range: span(line, index, start, name_end),
-            });
-        } else if let Some(name_end) = table_name_end(trimmed) {
-            out.push(DocumentSymbol {
-                name: trimmed[..name_end].to_string(),
-                detail: None,
-                kind: SymbolKind::Envelope,
-                range: whole_line(line, index),
-                selection_range: span(line, index, start, start + name_end),
-            });
-        }
-    }
-    out
+                kind,
+                range: doc.range(index, 0, line.len()),
+                selection_range: doc.range(index, start, end),
+            };
+
+            if let Some(selector) = parse_leading_track_selector(line) {
+                let name = &line[..selector.end];
+                if tracks.contains(&name) {
+                    return None;
+                }
+                tracks.push(name);
+                let detail = selector.channel_names();
+                return Some(symbol(SymbolKind::Track, selector.end, detail));
+            }
+            if trimmed.starts_with('#') {
+                let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+                let value = trimmed[end..].trim();
+                let detail = (!value.is_empty()).then(|| value.to_string());
+                return Some(symbol(SymbolKind::Meta, start + end, detail));
+            }
+            if let Some(header) = instrument_header_at(&doc, index) {
+                let end_line = header
+                    .instrument_type()
+                    .and_then(|ty| find_block_at(&doc, index, ty))
+                    .map_or(header.keyword_line, |block| block.end_line);
+                let detail = [header.keyword, instrument_name(line).unwrap_or("")].join(" ");
+                let detail = Some(detail.trim().to_string()).filter(|text| !text.is_empty());
+                let mut symbol = symbol(SymbolKind::Instrument, header.number_end, detail);
+                symbol.range.end = doc.range(end_line, 0, doc.line(end_line).len()).end;
+                return Some(symbol);
+            }
+            let end = table_name_end(trimmed)?;
+            Some(symbol(SymbolKind::Envelope, start + end, None))
+        })
+        .collect()
 }
 
-/// The end of a leading `@EN` / `@MN` / `@PN` name, when it is followed by
-/// whitespace, `;` or the end of the line.
+/// The end of a leading `@EN` / `@MN` / `@PN` name.
 fn table_name_end(trimmed: &str) -> Option<usize> {
     let rest = ["@E", "@M", "@P"]
         .into_iter()
         .find_map(|prefix| strip_keyword(trimmed, prefix))?;
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        return None;
-    }
-    match rest[digits..].chars().next() {
-        None | Some(';') => {}
-        Some(ch) if ch.is_whitespace() => {}
-        Some(_) => return None,
-    }
-    Some(2 + digits)
-}
-
-fn whole_line(line: &str, index: u32) -> EditRange {
-    span(line, index, 0, line.len())
-}
-
-fn span(line: &str, index: u32, start: usize, end: usize) -> EditRange {
-    EditRange::new(
-        Pos {
-            line: index,
-            character: byte_offset_to_utf16_character(line, start),
-        },
-        Pos {
-            line: index,
-            character: byte_offset_to_utf16_character(line, end),
-        },
-    )
+    let digits = digits_len(rest);
+    (digits > 0 && ends_name(&rest[digits..])).then_some(2 + digits)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn range(line: u32, start: u32, end: u32) -> EditRange {
-        EditRange::new(
-            Pos {
-                line,
-                character: start,
-            },
-            Pos {
-                line,
-                character: end,
-            },
-        )
-    }
-
     #[test]
     fn definitions_are_found_by_prefix_and_number() {
         let text = "@10 fm\n@1 psg 15\n@E1 1 2\n*3 c d\nA @1 @E1 *3\n";
-        assert_eq!(definition_at(text, 4, 3), Some(range(1, 0, 2)));
-        assert_eq!(definition_at(text, 4, 6), Some(range(2, 0, 3)));
-        assert_eq!(definition_at(text, 4, 10), Some(range(3, 0, 2)));
+        assert_eq!(definition_at(text, 4, 3), Some(EditRange::at(1, 0, 2)));
+        assert_eq!(definition_at(text, 4, 6), Some(EditRange::at(2, 0, 3)));
+        assert_eq!(definition_at(text, 4, 10), Some(EditRange::at(3, 0, 2)));
     }
 
     #[test]
     fn definition_positions_count_utf16_units() {
         // `あ` and the ideographic space are one UTF-16 unit and three bytes.
         let text = "\u{3000}@1 fm\nA 'あ' @1\n";
-        assert_eq!(definition_at(text, 1, 8), Some(range(0, 1, 3)));
+        assert_eq!(definition_at(text, 1, 8), Some(EditRange::at(0, 1, 3)));
     }
 
     #[test]
@@ -276,26 +188,17 @@ mod tests {
         );
         assert_eq!(
             symbols[1].range,
-            EditRange::new(
-                Pos {
-                    line: 1,
-                    character: 0
-                },
-                Pos {
-                    line: 3,
-                    character: 21
-                }
-            )
+            EditRange::new(EditRange::at(1, 0, 0).start, EditRange::at(3, 21, 21).end)
         );
-        assert_eq!(symbols[1].selection_range, range(1, 0, 2));
+        assert_eq!(symbols[1].selection_range, EditRange::at(1, 0, 2));
         assert_eq!(symbols[4].range.end.line, 8);
-        assert_eq!(symbols[0].selection_range, range(0, 0, 6));
+        assert_eq!(symbols[0].selection_range, EditRange::at(0, 0, 6));
     }
 
     #[test]
     fn symbol_ranges_count_utf16_units() {
         let symbols = document_symbols("#title あい\n");
-        assert_eq!(symbols[0].range, range(0, 0, 9));
+        assert_eq!(symbols[0].range, EditRange::at(0, 0, 9));
         assert_eq!(symbols[0].detail.as_deref(), Some("あい"));
     }
 }

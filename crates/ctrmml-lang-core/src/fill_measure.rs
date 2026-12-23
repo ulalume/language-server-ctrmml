@@ -7,15 +7,58 @@
 
 use serde::Serialize;
 
-use crate::beat_fill::{generate_measure_rests, is_after_bar_line};
-use crate::block_finder::{find_fm_block_at, find_psg_block_at};
-use crate::completion::{utf16_character_to_byte_offset, CoreTextEdit, EditRange, Pos};
-use crate::string_model::BorrowedLinesModel;
-use crate::timesig::{scan_time_signature, TimeSignature};
-use crate::track_selector::{find_enclosing_track_selector, LineReader};
+use crate::doc::{CoreTextEdit, Doc, EditRange, Pos};
+use crate::instrument::{find_block_at, InstrumentType};
+use crate::track_selector::find_enclosing_track_selector;
+
+/// A `numerator / denominator` time signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+pub struct TimeSignature {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+impl TimeSignature {
+    /// `N/D`, both at least 1.
+    fn parse(value: &str) -> Option<Self> {
+        let (numerator, denominator) = value.split_once('/')?;
+        let part = |text: &str| text.trim().parse().ok().filter(|&number| number > 0);
+        Some(Self {
+            numerator: part(numerator)?,
+            denominator: part(denominator)?,
+        })
+    }
+
+    /// Ticks in one measure; `None` when that is 0 or out of range.
+    fn measure_ticks(self, ppqn: u32) -> Option<u32> {
+        let ticks = ppqn.checked_mul(4)?.checked_mul(self.numerator)? / self.denominator;
+        (ticks > 0).then_some(ticks)
+    }
+}
+
+/// The song's first `#timesig`: 4/4 when there is none or it is malformed,
+/// `None` for `#timesig no`.
+pub fn scan_time_signature(text: &str) -> Option<TimeSignature> {
+    let value = text
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("#timesig"))
+        .find(|value| value.is_empty() || value.starts_with(char::is_whitespace))
+        .and_then(|value| value.split(';').next())
+        .unwrap_or("")
+        .trim();
+    if value.eq_ignore_ascii_case("no") {
+        return None;
+    }
+    Some(TimeSignature::parse(value).unwrap_or(TimeSignature {
+        numerator: 4,
+        denominator: 4,
+    }))
+}
 
 /// A fill that applies at a position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub struct FillMeasurePlan {
     pub numerator: u32,
     pub denominator: u32,
@@ -23,17 +66,9 @@ pub struct FillMeasurePlan {
     pub after_bar_line: bool,
 }
 
-impl FillMeasurePlan {
-    pub fn time_signature(&self) -> TimeSignature {
-        TimeSignature {
-            numerator: self.numerator,
-            denominator: self.denominator,
-        }
-    }
-}
-
 /// The insertion that fills the measure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub struct FillMeasureEdit {
     /// The rests inserted; empty when the edit only closes a full measure.
     pub rests: String,
@@ -44,22 +79,21 @@ pub struct FillMeasureEdit {
 /// Whether a fill applies at the position. `None` inside `@N fm` and
 /// `@N psg` blocks, outside every track, and under `#timesig no`.
 pub fn fill_measure_plan(text: &str, line: u32, character: u32) -> Option<FillMeasurePlan> {
-    let model = BorrowedLinesModel::from_text(text);
-    let line_number = line.saturating_add(1);
-    if line_number > model.get_line_count()
-        || find_fm_block_at(&model, line_number).is_some()
-        || find_psg_block_at(&model, line_number).is_some()
+    let doc = Doc::new(text);
+    if line >= doc.line_count()
+        || [InstrumentType::Fm, InstrumentType::Psg]
+            .into_iter()
+            .any(|ty| find_block_at(&doc, line, ty).is_some())
     {
         return None;
     }
-    find_enclosing_track_selector(&model, line_number)?;
+    find_enclosing_track_selector(&doc, line)?;
     let time_signature = scan_time_signature(text)?;
-    let content = model.get_line_content(line_number);
-    let column = utf16_character_to_byte_offset(content, character) as u32 + 1;
+    let before = &doc.line(line)[..doc.column(Pos { line, character })];
     Some(FillMeasurePlan {
         numerator: time_signature.numerator,
         denominator: time_signature.denominator,
-        after_bar_line: is_after_bar_line(content, column),
+        after_bar_line: before.trim_end().ends_with('|'),
     })
 }
 
@@ -74,24 +108,52 @@ pub fn fill_measure_edit(
     ppqn: u32,
 ) -> Option<FillMeasureEdit> {
     let plan = fill_measure_plan(text, line, character)?;
-    let time_signature = plan.time_signature();
-    if ppqn * time_signature.numerator * 4 / time_signature.denominator == 0 {
-        return None;
+    let measure = TimeSignature {
+        numerator: plan.numerator,
+        denominator: plan.denominator,
     }
-    let rests = generate_measure_rests(tick, ppqn, Some(time_signature), plan.after_bar_line);
-    let new_text = if rests.is_empty() {
-        " |".to_string()
-    } else {
-        format!("{rests} |")
+    .measure_ticks(ppqn)?;
+    let ticks = match tick % measure {
+        0 if plan.after_bar_line => measure,
+        0 => 0,
+        filled => measure - filled,
     };
+    let rests = ticks_to_mml_rest(ticks, ppqn);
     let position = Pos { line, character };
     Some(FillMeasureEdit {
-        rests,
         edit: CoreTextEdit {
             range: EditRange::new(position, position),
-            new_text,
+            new_text: format!("{rests} |"),
         },
+        rests,
     })
+}
+
+/// Rests for `ticks`, longest first; what no standard length covers becomes
+/// `r:<ticks>`.
+fn ticks_to_mml_rest(mut ticks: u32, ppqn: u32) -> String {
+    let whole = ppqn * 4;
+    let mut out = String::new();
+    for denominator in [1, 2, 4, 8, 16, 32, 64] {
+        let base = whole / denominator;
+        if base == 0 || !whole.is_multiple_of(denominator) {
+            break;
+        }
+        for (dots, length, divisor) in [
+            ("..", base + base / 2 + base / 4, 4),
+            (".", base + base / 2, 2),
+            ("", base, 1),
+        ] {
+            while base.is_multiple_of(divisor) && ticks >= length {
+                out += &format!("r{denominator}{dots}");
+                ticks -= length;
+            }
+        }
+    }
+    if ticks > 0 {
+        out += &format!("r:{ticks}");
+    }
+    out
 }
 
 #[cfg(test)]
@@ -122,13 +184,7 @@ mod tests {
         let fill = fill_measure_edit("A o4 cdef\n", 0, 9, 192, PPQN).expect("fill");
         assert_eq!(fill.rests, "");
         assert_eq!(fill.edit.new_text, " |");
-        assert_eq!(
-            fill.edit.range.start,
-            Pos {
-                line: 0,
-                character: 9
-            }
-        );
+        assert_eq!(fill.edit.range, EditRange::at(0, 9, 9));
     }
 
     #[test]
@@ -164,8 +220,9 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_ppqn_has_no_fill() {
+    fn an_empty_or_oversized_measure_has_no_fill() {
         assert_eq!(fill_measure_edit("A c\n", 0, 3, 0, 0), None);
+        assert_eq!(inserted("#timesig 4294967295/1\nA c\n", 1, 3, 0), None);
     }
 
     #[test]
@@ -173,5 +230,37 @@ mod tests {
         let plan = fill_measure_plan("#timesig 6/8\nA c |\n", 1, 5).expect("plan");
         assert_eq!((plan.numerator, plan.denominator), (6, 8));
         assert!(plan.after_bar_line);
+    }
+
+    #[test]
+    fn rests_use_the_longest_standard_lengths() {
+        for (ticks, rests) in [
+            (0, ""),
+            (192, "r1"),
+            (72, "r4."),
+            (84, "r4.."),
+            (168, "r2.."),
+            (97, "r2r:1"),
+            (60, "r4r16"),
+            (1, "r:1"),
+        ] {
+            assert_eq!(ticks_to_mml_rest(ticks, PPQN), rests, "{ticks}");
+        }
+    }
+
+    #[test]
+    fn the_first_timesig_line_counts() {
+        let sig = |text| scan_time_signature(text).map(|sig| (sig.numerator, sig.denominator));
+        for (text, expected) in [
+            ("A c", Some((4, 4))),
+            ("#timesig 3/8\r\n#timesig 5/4", Some((3, 8))),
+            ("  #timesig 6 / 8 ; waltz", Some((6, 8))),
+            ("#timesignature 3/4", Some((4, 4))),
+            ("#timesig 0/4", Some((4, 4))),
+            ("#timesig x\n#timesig 3/4", Some((4, 4))),
+            ("#timesig NO ; off", None),
+        ] {
+            assert_eq!(sig(text), expected, "{text:?}");
+        }
     }
 }

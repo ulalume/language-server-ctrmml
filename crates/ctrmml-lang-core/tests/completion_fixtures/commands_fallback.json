@@ -1,12 +1,8 @@
 [
   {
     "name": "commands_fallback_full_table",
-    "notes": "D19: the fallback emits the whole COMMAND_COMPLETIONS table (37 entries in docs.rs, incl. the two `V` variants), kind Function, 3-digit index sortText, filterText = table key, and is_incomplete so editors re-query on every keystroke (so the note/rest guard keeps working). D18: insert_format is Snippet only when the insert contains `$` — index 0 (`c`) is plain, index 1 (`r${1:duration}`) is a snippet.",
-    "decisions": ["D18", "D19", "D17"],
     "doc": "A ",
     "pos": {"line": 0, "character": 2},
-    "trigger": " ",
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": true,
@@ -21,12 +17,8 @@
   },
   {
     "name": "commands_fallback_covers_typed_word",
-    "notes": "D17: the same list with an explicit range over the partially typed word (`o` is not a note letter, so the note guard does not fire).",
-    "decisions": ["D17", "D19"],
     "doc": "A o",
     "pos": {"line": 0, "character": 3},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": true,

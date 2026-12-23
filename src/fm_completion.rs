@@ -189,7 +189,6 @@ mod tests {
                 line: 0,
                 character: 6,
             },
-            Some(' '),
             &ctrmml_lang_core::CompletionSettings::default(),
             ctrmml_lang_core::DataPayload::FmPatches(core),
         );

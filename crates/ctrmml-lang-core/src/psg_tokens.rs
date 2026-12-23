@@ -2,9 +2,10 @@
 
 use serde::Serialize;
 
-use crate::completion::{byte_offset_to_utf16_character, EditRange, Pos};
+use crate::doc::EditRange;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PsgTokenKind {
     /// `value[>target][:length]`: volumes `0..=15` over `length` frames, which
@@ -21,6 +22,7 @@ pub enum PsgTokenKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub struct PsgToken {
     #[serde(flatten)]
     pub kind: PsgTokenKind,
@@ -45,16 +47,10 @@ pub fn psg_tokens(text: &str) -> Option<Vec<PsgToken>> {
                 default_length = length;
             }
             let start = token.as_ptr() as usize - line.as_ptr() as usize;
-            let pos = |byte| Pos {
-                line: line_index as u32,
-                character: byte_offset_to_utf16_character(line, byte),
-            };
+            let end = start + token.len();
             tokens.push(PsgToken {
                 kind,
-                range: EditRange {
-                    start: pos(start),
-                    end: pos(start + token.len()),
-                },
+                range: EditRange::in_line(line, line_index as u32, start, end),
             });
         }
     }

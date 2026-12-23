@@ -28,15 +28,12 @@
 use serde::Serialize;
 
 use crate::brace_state::BraceState;
-use crate::completion::utf16_character_to_byte_offset;
+use crate::doc::{byte_offset_to_utf16_character, Doc, Pos};
 use crate::key_sig::scan_key_sig_at;
 use crate::key_sig::KeySig;
 use crate::octave_scan::scan_brace_state_at;
-use crate::string_model::BorrowedLinesModel;
 use crate::text_scan::{is_in_comment, is_in_key_sig};
-use crate::track_selector::{
-    find_enclosing_track_selector_at, parse_leading_track_selector, LineReader,
-};
+use crate::track_selector::{find_enclosing_track_selector, parse_leading_track_selector};
 
 const DEFAULT_OCTAVE: i32 = 6;
 const DEFAULT_TEMPO: u32 = 120;
@@ -47,6 +44,7 @@ const DEFAULT_VOLUME: u32 = 15;
 /// Result of `preview_note_at` — enough information for the host to
 /// decide which synth voice to play and how long to sustain it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct PreviewNoteHit {
     /// 0-127 MIDI pitch. Already clamped to the legal range.
     pub midi: u8,
@@ -67,22 +65,25 @@ pub struct PreviewNoteHit {
     pub noise_mode: u8,
 }
 
-/// Decide whether the keystroke at `(line, col)` — typing `typed` —
-/// should trigger a preview note. `line` and `col` are 0-based and
-/// refer to the cursor position *after* the character was inserted
-/// (matching Monaco's `IModelContentChangedEvent` `range.startColumn`
-/// semantics: `col` points at the character `typed` itself).
+/// The note that `typed`, the character at `line` and UTF-16 `character`,
+/// enters.
 ///
 /// Returns `None` when the keystroke isn't a preview-triggering event
 /// (comment, key-sig block, no enclosing track, non-note character,
 /// `+`/`-` not following a note, …).
-pub fn preview_note_at(text: &str, line: u32, col: u32, typed: char) -> Option<PreviewNoteHit> {
-    let model = BorrowedLinesModel::from_text(text);
+pub fn preview_note_at(
+    text: &str,
+    line: u32,
+    character: u32,
+    typed: char,
+) -> Option<PreviewNoteHit> {
+    let model = Doc::new(text);
+    let col = model.column(Pos { line, character }) as u32;
     let line_one_based = line.saturating_add(1);
     let col_zero = col as usize;
 
     // Comments and key-sig blocks are inert.
-    let line_text = model.get_line_content(line_one_based);
+    let line_text = model.line(line_one_based - 1);
     if is_in_comment(line_text, col_zero) || is_in_key_sig(line_text, col_zero) {
         return None;
     }
@@ -139,8 +140,8 @@ pub fn preview_note_at(text: &str, line: u32, col: u32, typed: char) -> Option<P
 
     Some(PreviewNoteHit {
         midi,
-        pulse_start,
-        pulse_end,
+        pulse_start: byte_offset_to_utf16_character(line_text, pulse_start as usize),
+        pulse_end: byte_offset_to_utf16_character(line_text, pulse_end as usize),
         tempo: context.tempo,
         length: context.length,
         quantize: context.quantize,
@@ -149,7 +150,7 @@ pub fn preview_note_at(text: &str, line: u32, col: u32, typed: char) -> Option<P
     })
 }
 
-fn natural_semitone(letter: char) -> Option<i32> {
+pub(crate) fn natural_semitone(letter: char) -> Option<i32> {
     Some(match letter {
         'c' => 0,
         'd' => 2,
@@ -168,6 +169,7 @@ fn natural_semitone(letter: char) -> Option<i32> {
 
 /// The playback context at a cursor: what the commands before it set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CursorContext {
     /// 0-based line of the enclosing track selector; `None` outside every
     /// track.
@@ -194,16 +196,16 @@ pub struct CursorContext {
 /// The context at 0-based `line` and UTF-16 `character`, from the text
 /// before the cursor.
 pub fn cursor_context(text: &str, line: u32, character: u32) -> CursorContext {
-    let model = BorrowedLinesModel::from_text(text);
+    let model = Doc::new(text);
     let line_number = line.saturating_add(1);
-    let byte = utf16_character_to_byte_offset(model.get_line_content(line_number), character);
+    let byte = model.column(Pos { line, character });
     let context = scan_context(&model, line_number, byte as u32 + 1);
     let enclosing = context
         .has_track
-        .then(|| find_enclosing_track_selector_at(&model, line_number))
+        .then(|| find_enclosing_track_selector(&model, line))
         .flatten();
     CursorContext {
-        track_line: enclosing.as_ref().map(|(_, ln)| ln - 1),
+        track_line: enclosing.as_ref().map(|(_, ln)| *ln),
         tracks: enclosing
             .map(|(selector, _)| selector.spans.iter().map(|span| span.track_id).collect())
             .unwrap_or_default(),
@@ -238,7 +240,7 @@ impl Context {
     }
 }
 
-fn scan_context(model: &dyn LineReader, line: u32, col: u32) -> Context {
+fn scan_context(model: &Doc, line: u32, col: u32) -> Context {
     let mut tempo: i32 = -1;
     let mut length: i32 = -1;
     let mut quantize: i32 = -1;
@@ -248,7 +250,7 @@ fn scan_context(model: &dyn LineReader, line: u32, col: u32) -> Context {
 
     let mut ln = line;
     loop {
-        let line_text = model.get_line_content(ln);
+        let line_text = model.line(ln - 1);
         // The cursor sits at column `col` on the *current* line; on earlier
         // lines we scan the full line. `col` is 1-based here.
         let end_raw = if ln == line {
@@ -282,13 +284,13 @@ fn scan_context(model: &dyn LineReader, line: u32, col: u32) -> Context {
         ln -= 1;
     }
 
-    let enclosing = find_enclosing_track_selector_at(model, line);
+    let enclosing = find_enclosing_track_selector(model, line - 1);
     let num_channels = enclosing
         .as_ref()
         .map(|(s, _)| s.spans.len())
         .unwrap_or(1)
         .max(1);
-    let track_line = enclosing.as_ref().map(|(_, ln)| *ln);
+    let track_line = enclosing.as_ref().map(|(_, ln)| *ln + 1);
     let state: BraceState = scan_brace_state_at(model, line, col, num_channels, track_line);
     let octaves = state.channel_octave();
     let active = state

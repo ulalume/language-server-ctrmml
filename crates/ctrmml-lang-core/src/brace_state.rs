@@ -51,11 +51,6 @@ impl BraceState {
         self.brace_depth
     }
 
-    #[inline]
-    pub fn branch_idx(&self) -> usize {
-        self.branch_idx
-    }
-
     /// `Some(idx)` while inside a `{...}` whose branch maps to a real
     /// channel, otherwise `None`.
     #[inline]
@@ -79,11 +74,6 @@ impl BraceState {
     #[inline]
     pub fn channel_octave(&self) -> &[i32] {
         &self.channel_octave
-    }
-
-    #[inline]
-    pub fn num_channels(&self) -> usize {
-        self.num_channels
     }
 
     /// The effective octave at the cursor: channel-local while inside a

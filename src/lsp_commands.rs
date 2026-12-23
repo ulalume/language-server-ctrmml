@@ -1,10 +1,6 @@
 use std::collections::HashMap;
 
-use ctrmml_lang_core::{
-    track_selector::LineReader,
-    transpose::{transpose_selection, Direction, Selection},
-    utf16_character_to_byte_offset, BorrowedLinesModel,
-};
+use ctrmml_lang_core::{transpose_selection, Direction, EditRange, Pos};
 use serde_json::{json, Value};
 use tower_lsp::lsp_types::{
     CodeAction, CodeActionKind, Command, Position, Range, TextEdit, Url, WorkspaceEdit,
@@ -134,19 +130,12 @@ pub(crate) fn transpose_code_action(
     doc_text: &str,
     direction: Direction,
 ) -> Option<CodeAction> {
-    let model = BorrowedLinesModel::from_text(doc_text);
-    // Selection lines and columns are 1-based, columns in bytes.
-    let column = |position: Position| {
-        let line = model.get_line_content(position.line + 1);
-        utf16_character_to_byte_offset(line, position.character) as u32 + 1
+    let pos = |position: Position| Pos {
+        line: position.line,
+        character: position.character,
     };
-    let sel = Selection {
-        start_line_number: range.start.line + 1,
-        start_column: column(range.start),
-        end_line_number: range.end.line + 1,
-        end_column: column(range.end),
-    };
-    let edit = transpose_selection(&model, sel, direction)?;
+    let selection = EditRange::new(pos(range.start), pos(range.end));
+    let edit = transpose_selection(doc_text, selection, direction)?;
     let title = match direction {
         Direction::Up => "ctrmml: transpose up (semitone)",
         Direction::Down => "ctrmml: transpose down (semitone)",
@@ -154,7 +143,7 @@ pub(crate) fn transpose_code_action(
     // The edit replaces exactly the selection.
     let text_edit = TextEdit {
         range,
-        new_text: edit.text,
+        new_text: edit.new_text,
     };
     let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
     changes.insert(uri.clone(), vec![text_edit]);

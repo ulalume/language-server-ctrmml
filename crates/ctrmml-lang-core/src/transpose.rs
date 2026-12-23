@@ -12,11 +12,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::brace_state::BraceState;
-use crate::chord::chord_natural_semitones;
+use crate::doc::{CoreTextEdit, Doc, EditRange};
 use crate::key_sig::{parse_key_sig, scan_key_sig_at, KeySig};
 use crate::octave_scan::scan_brace_state_at;
-use crate::text_scan::{floor_char_boundary, LineContext};
-use crate::track_selector::{find_enclosing_track_selector, line_carries_track_mml, LineReader};
+use crate::preview_note::natural_semitone;
+use crate::text_scan::comment_start;
+use crate::track_selector::{find_enclosing_track_selector, line_carries_track_mml};
 
 // ---------------------------------------------------------------------------
 // Shared constants
@@ -78,27 +79,6 @@ impl Direction {
     }
 }
 
-/// 1-based selection range (Monaco convention) addressing a sub-region of
-/// the text source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Selection {
-    pub start_line_number: u32,
-    pub start_column: u32,
-    pub end_line_number: u32,
-    pub end_column: u32,
-}
-
-/// Edit operation returned by [`transpose_selection`]: replace the
-/// selection range with `text`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransposeEdit {
-    pub start_line_number: u32,
-    pub start_column: u32,
-    pub end_line_number: u32,
-    pub end_column: u32,
-    pub text: String,
-}
-
 // ---------------------------------------------------------------------------
 // Spell helper
 // ---------------------------------------------------------------------------
@@ -115,9 +95,8 @@ fn spell_semitone(semi: i32, key_sig: &KeySig, direction: Direction) -> (char, &
 
     // 1. Natural match via key sig (no explicit accidental needed).
     for &letter in &NOTE_LETTERS {
-        let adjusted = (chord_natural_semitones(letter).unwrap()
-            + key_sig.get_or_zero(letter) as i32)
-            .rem_euclid(12);
+        let adjusted =
+            (natural_semitone(letter).unwrap() + key_sig.get_or_zero(letter) as i32).rem_euclid(12);
         if adjusted == semi {
             return (letter, "");
         }
@@ -125,7 +104,7 @@ fn spell_semitone(semi: i32, key_sig: &KeySig, direction: Direction) -> (char, &
 
     // 2. Natural pitch matches but key sig shifts it away → use `=`.
     for &letter in &NOTE_LETTERS {
-        if chord_natural_semitones(letter).unwrap() == semi && key_sig.get_or_zero(letter) != 0 {
+        if natural_semitone(letter).unwrap() == semi && key_sig.get_or_zero(letter) != 0 {
             return (letter, "=");
         }
     }
@@ -149,6 +128,69 @@ fn spell_semitone(semi: i32, key_sig: &KeySig, direction: Direction) -> (char, &
         return (letter, "=");
     }
     (letter, base_acc)
+}
+
+/// What every column of one line is inside of.
+struct LineContext {
+    /// First `;` outside quotes.
+    comment_start: Option<usize>,
+    /// Per byte: inside or on a quote.
+    string: Vec<bool>,
+    /// Per byte `i`: [`is_in_key_sig`] for `col = i + 1`.
+    key_sig: Vec<bool>,
+}
+
+impl LineContext {
+    fn new(line: &str) -> Self {
+        let bytes = line.as_bytes();
+
+        let mut string = vec![false; bytes.len()];
+        let (mut in_double, mut in_single) = (false, false);
+        for (i, &ch) in bytes.iter().enumerate() {
+            match ch {
+                b'"' if !in_single => {
+                    in_double = !in_double;
+                    string[i] = true;
+                }
+                b'\'' if !in_double => {
+                    in_single = !in_single;
+                    string[i] = true;
+                }
+                b';' if !in_double && !in_single => break,
+                _ => string[i] = in_double || in_single,
+            }
+        }
+
+        let mut key_sig = vec![false; bytes.len()];
+        for i in 1..bytes.len() {
+            key_sig[i] = match bytes[i] {
+                b'}' => false,
+                b'{' if bytes[i - 1] == b'_' => true,
+                _ => key_sig[i - 1],
+            };
+        }
+
+        Self {
+            comment_start: comment_start(line),
+            string,
+            key_sig,
+        }
+    }
+
+    fn in_comment(&self, col: usize) -> bool {
+        self.comment_start.is_some_and(|start| start < col)
+    }
+
+    fn in_string(&self, col: usize) -> bool {
+        self.string.get(col).copied().unwrap_or(false)
+    }
+
+    fn in_key_sig(&self, col: usize) -> bool {
+        if col == 0 || self.key_sig.is_empty() {
+            return false;
+        }
+        self.key_sig[(col - 1).min(self.key_sig.len() - 1)]
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -185,24 +227,25 @@ struct Replacement {
     text: String,
 }
 
-/// Compute the edit to transpose every note in `selection` by `direction`
-/// semitones. Returns `None` when there are no notes to transpose or when
-/// the rewritten text matches the original.
+/// The replacement of `range` with its notes one semitone up or down.
+/// `None` when it holds no note.
 pub fn transpose_selection(
-    model: &dyn LineReader,
-    selection: Selection,
+    text: &str,
+    range: EditRange,
     direction: Direction,
-) -> Option<TransposeEdit> {
+) -> Option<CoreTextEdit> {
+    let model = &Doc::new(text);
     // -- Pre-selection context ---------------------------------------------
-    let start_line = selection.start_line_number;
-    let start_col = selection.start_column;
+    let start_line = range.start.line + 1;
+    let start_col = model.column(range.start) as u32 + 1;
+    let end_line = range.end.line + 1;
 
     // Key sig — initialized from pre-selection context, then updated when
     // `_{...}` blocks are encountered during the forward scan.
     let mut key_sig = scan_key_sig_at(model, start_line, start_col);
 
-    let selector = find_enclosing_track_selector(model, start_line);
-    let num_channels = selector.map(|s| s.spans.len()).unwrap_or(1).max(1);
+    let selector = find_enclosing_track_selector(model, start_line - 1);
+    let num_channels = selector.map(|(s, _)| s.spans.len()).unwrap_or(1).max(1);
 
     // Brace/branch/channel/octave state at the selection start, in a
     // single forward walk from the enclosing track selector.
@@ -211,19 +254,19 @@ pub fn transpose_selection(
     // -- Extract selection text + full lines -------------------------------
     let mut full_lines: Vec<String> = Vec::new();
     let mut sel_lines: Vec<String> = Vec::new();
-    for ln in selection.start_line_number..=selection.end_line_number {
-        let full = model.get_line_content(ln).to_string();
+    for ln in start_line..=end_line {
+        let full = model.line(ln - 1).to_string();
         // Columns are 1-based UTF-8 byte offsets. Defensive: a caller that
         // conflates a UTF-16 column (e.g. Monaco) with a byte offset could
         // land mid-codepoint; clamp to a char boundary so `full[from..to]`
         // never panics on non-ASCII lines (`#title あ…`, comments, paths).
-        let from = if ln == selection.start_line_number {
-            floor_char_boundary(&full, (selection.start_column as usize).saturating_sub(1))
+        let from = if ln == start_line {
+            full.floor_char_boundary(start_col as usize - 1)
         } else {
             0
         };
-        let to = if ln == selection.end_line_number {
-            floor_char_boundary(&full, (selection.end_column as usize).saturating_sub(1))
+        let to = if ln == end_line {
+            full.floor_char_boundary(model.column(range.end))
         } else {
             full.len()
         };
@@ -236,7 +279,7 @@ pub fn transpose_selection(
     // contexts stay aligned.
     let col_offset = full_lines
         .first()
-        .map(|full| floor_char_boundary(full, (selection.start_column as usize).saturating_sub(1)))
+        .map(|full| full.floor_char_boundary(start_col as usize - 1))
         .unwrap_or(0);
     let bytes = sel_text.as_bytes();
     let contexts: Vec<LineContext> = full_lines
@@ -257,8 +300,8 @@ pub fn transpose_selection(
     // a *track* carries real notes and must be transposed, while an equally
     // indented `@N` instrument-body line must not. `line_carries_track_mml`
     // resolves that by walking back to each line's context head.
-    let line_is_track: Vec<bool> = (selection.start_line_number..=selection.end_line_number)
-        .map(|ln| line_carries_track_mml(model, ln))
+    let line_is_track: Vec<bool> = (start_line..=end_line)
+        .map(|ln| line_carries_track_mml(model, ln - 1))
         .collect();
 
     // -- Phase 1: Lift -----------------------------------------------------
@@ -457,7 +500,7 @@ pub fn transpose_selection(
             }
             let effective_acc = explicit_acc.unwrap_or_else(|| key_sig.get_or_zero(letter) as i32);
             let oct = state.current_octave();
-            let midi = (oct - 1) * 12 + chord_natural_semitones(letter).unwrap() + effective_acc;
+            let midi = (oct - 1) * 12 + natural_semitone(letter).unwrap() + effective_acc;
             notes.push(NoteToken {
                 offset: note_start,
                 length: i - note_start,
@@ -656,12 +699,9 @@ pub fn transpose_selection(
         return None;
     }
 
-    Some(TransposeEdit {
-        start_line_number: selection.start_line_number,
-        start_column: selection.start_column,
-        end_line_number: selection.end_line_number,
-        end_column: selection.end_column,
-        text: result,
+    Some(CoreTextEdit {
+        range,
+        new_text: result,
     })
 }
 
@@ -760,7 +800,6 @@ fn parse_leading_u32(bytes: &[u8]) -> Option<(u32, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::string_model::LinesModel;
 
     /// Apply `transpose_selection` to every occurrence of `[...]` in
     /// `input` in turn, returning the resulting text. The brackets mark
@@ -776,65 +815,20 @@ mod tests {
             s.push_str(&input[end + 1..]);
             s
         };
-        let model = LinesModel(stripped.split('\n').map(String::from).collect());
-
-        let pre_start = &stripped[..start];
-        let pre_end = &stripped[..end - 1];
-        let line_of = |s: &str| -> u32 { s.split('\n').count() as u32 };
-        let col_of = |s: &str| -> u32 {
-            let i = s.rfind('\n');
-            (if let Some(p) = i {
-                s.len() - p - 1
-            } else {
-                s.len()
-            } as u32)
-                + 1
+        let position = |end: usize| {
+            let line = stripped[..end].matches('\n').count();
+            let start = stripped[..end].rfind('\n').map_or(0, |at| at + 1);
+            EditRange::in_line(&stripped[start..], line as u32, end - start, end - start).start
         };
-        let sel = Selection {
-            start_line_number: line_of(pre_start),
-            start_column: col_of(pre_start),
-            end_line_number: line_of(pre_end),
-            end_column: col_of(pre_end),
-        };
-
-        let edit = match transpose_selection(&model, sel, direction) {
-            Some(e) => e,
-            None => return stripped,
-        };
-
-        let lines: Vec<&str> = stripped.split('\n').collect();
-        let mut before = String::new();
-        for (idx, line) in lines
-            .iter()
-            .take((edit.start_line_number - 1) as usize)
-            .enumerate()
-        {
-            if idx > 0 {
-                before.push('\n');
+        let range = EditRange::new(position(start), position(end - 1));
+        match transpose_selection(&stripped, range, direction) {
+            Some(edit) => {
+                assert_eq!(edit.range, range);
+                [&stripped[..start], &edit.new_text, &stripped[end - 1..]].concat()
             }
-            before.push_str(line);
+            None => stripped,
         }
-        let head_line = lines[(edit.start_line_number - 1) as usize];
-        if edit.start_line_number > 1 {
-            before.push('\n');
-        }
-        before.push_str(&head_line[..(edit.start_column - 1) as usize]);
-
-        let tail_line = lines[(edit.end_line_number - 1) as usize];
-        let mut after = String::new();
-        after.push_str(&tail_line[(edit.end_column - 1) as usize..]);
-        for line in lines.iter().skip(edit.end_line_number as usize) {
-            after.push('\n');
-            after.push_str(line);
-        }
-
-        let mut out = before;
-        out.push_str(&edit.text);
-        out.push_str(&after);
-        out
     }
-
-    // ---------- basic semitone shifts ----------------------------------------
 
     #[test]
     fn c_up_to_c_sharp() {
@@ -922,15 +916,10 @@ mod tests {
 
     #[test]
     fn returns_none_when_no_notes_in_selection() {
-        let model = LinesModel(vec!["A o4 r4 d".into()]);
+        let text = "A o4 r4 d";
         let edit = transpose_selection(
-            &model,
-            Selection {
-                start_line_number: 1,
-                start_column: 6,
-                end_line_number: 1,
-                end_column: 9,
-            },
+            text,
+            EditRange::new(EditRange::at(0, 5, 0).start, EditRange::at(0, 8, 0).start),
             Direction::Up,
         );
         assert!(edit.is_none());
@@ -1111,19 +1100,10 @@ mod tests {
 
     #[test]
     fn full_header_block_with_no_track_returns_none() {
-        let model = LinesModel(vec![
-            "#title Foo Bar".into(),
-            "#composer Baz".into(),
-            "#date 2026-03-16".into(),
-        ]);
+        let text = "#title Foo Bar\n#composer Baz\n#date 2026-03-16";
         let edit = transpose_selection(
-            &model,
-            Selection {
-                start_line_number: 1,
-                start_column: 1,
-                end_line_number: 3,
-                end_column: 14,
-            },
+            text,
+            EditRange::new(EditRange::at(0, 0, 0).start, EditRange::at(2, 13, 0).start),
             Direction::Up,
         );
         assert!(edit.is_none());
@@ -1177,37 +1157,27 @@ mod tests {
         // Defensive: a column that lands inside a multi-byte char (e.g. a
         // UTF-16 column mis-used as a byte offset against a Japanese title)
         // must clamp to a char boundary instead of panicking on the slice.
-        let model = LinesModel(vec![
-            "#title あいう".into(), // bytes: '#title ' = 7, then 3 bytes each
-            "A o4 c d".into(),
-        ]);
+        let text = "#title あいう\nA o4 c d";
         for start_col in 8..=12u32 {
             // Should never panic regardless of where the column lands.
             let _ = transpose_selection(
-                &model,
-                Selection {
-                    start_line_number: 1,
-                    start_column: start_col,
-                    end_line_number: 2,
-                    end_column: 9,
-                },
+                text,
+                EditRange::new(
+                    EditRange::at(0, start_col - 1, 0).start,
+                    EditRange::at(1, 8, 0).start,
+                ),
                 Direction::Up,
             );
         }
         // The header line is skipped, so only the track notes shift.
         let edit = transpose_selection(
-            &model,
-            Selection {
-                start_line_number: 1,
-                start_column: 1,
-                end_line_number: 2,
-                end_column: 9,
-            },
+            text,
+            EditRange::new(EditRange::at(0, 0, 0).start, EditRange::at(1, 8, 0).start),
             Direction::Up,
         )
         .unwrap();
-        assert!(edit.text.contains("c+ d+"));
-        assert!(edit.text.contains("あいう"));
+        assert!(edit.new_text.contains("c+ d+"));
+        assert!(edit.new_text.contains("あいう"));
     }
 
     #[test]

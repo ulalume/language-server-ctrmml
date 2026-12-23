@@ -1,23 +1,15 @@
 [
   {
     "name": "arpeggio_disabled_by_default",
-    "notes": "D16 + suite default: arpeggio_enabled is false (megamml default, completion-prefs.ts getArpeggioEnabled), so a bare note letter falls through to the note-suppression guard and nothing is offered.",
-    "decisions": ["D3", "D16"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "data": null,
     "expect": {"plan": "done", "is_incomplete": false, "items": []}
   },
   {
     "name": "arpeggio_up_pattern_exact",
-    "notes": "D16 Up pattern, root `a`, starting octave 5 (scanned from `o5` on the same line). Bodies derive from resolveChordNotes + renderArpeggioBody; §3.1-31 appends the inverse of each body's net octave displacement. Order: generic 3, generic 4, then CHORDS_3 (including the bare major, which arpeggio does NOT skip) then CHORDS_4. Range starts at the note letter.",
-    "decisions": ["D16", "D17"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "up", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -45,13 +37,9 @@
   },
   {
     "name": "arpeggio_alberti_pattern_exact",
-    "notes": "D16 Alberti pattern (minNotes 3; 3-tone => [0,2,1,2], 4-tone => [0,3,1,2]). Same doc/pos as arpeggio_up_pattern_exact so only the pattern-dependent bodies and the ` · Alberti` detail suffix change; §3.1-31 appends each body's trailing octave restore.",
-    "decisions": ["D16"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "alberti", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "alberti"},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -79,13 +67,9 @@
   },
   {
     "name": "arpeggio_down_pattern_shape",
-    "notes": "D16 Down pattern — labels/count only (bodies pinned exactly for Up and Alberti); the two generic entries and the 16 named ones stay in the same order for every pattern. Spot inserts included for the two generics.",
-    "decisions": ["D16"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "down", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "down"},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -100,13 +84,9 @@
   },
   {
     "name": "arpeggio_down_pattern_exact",
-    "notes": "D16 Down pattern, re-verified against megamml arpeggio.ts:44-47: n=3 => [2,1,0], n=4 => [3,2,1,0]. Full bodies are pinned for all 18 items.",
-    "decisions": ["D16"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "down", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "down"},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -134,13 +114,9 @@
   },
   {
     "name": "arpeggio_updown_pattern_shape",
-    "notes": "D16 UpDown pattern (no endpoint repeat: n=3 => [0,1,2,1], n=4 => [0,1,2,3,2,1]) — labels/count plus the generic bodies; §3.1-31 appends their trailing octave restores.",
-    "decisions": ["D16"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "updown", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "updown"},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -154,13 +130,9 @@
   },
   {
     "name": "arpeggio_updown_pattern_exact",
-    "notes": "D16 UpDown pattern, re-verified against megamml arpeggio.ts:49-58: n=3 => [0,1,2,1], n=4 => [0,1,2,3,2,1]. Full bodies are pinned for all 18 items, with §3.1-31 trailing octave restores where needed.",
-    "decisions": ["D16"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "updown", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "updown"},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -188,13 +160,9 @@
   },
   {
     "name": "arpeggio_downup_pattern_shape",
-    "notes": "D16 DownUp pattern — labels/count plus the generic bodies; §3.1-31 appends their trailing octave restores.",
-    "decisions": ["D16"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "downup", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "downup"},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -208,13 +176,9 @@
   },
   {
     "name": "arpeggio_downup_pattern_exact",
-    "notes": "D16 DownUp pattern, re-verified against megamml arpeggio.ts:60-68: n=3 => [2,1,0,1], n=4 => [3,2,1,0,1,2]. Full bodies are pinned for all 18 items, with §3.1-31 trailing octave restores where needed.",
-    "decisions": ["D16"],
     "doc": "A o5 a",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "downup", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "downup"},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -242,24 +206,16 @@
   },
   {
     "name": "arpeggio_suppressed_inside_open_brace",
-    "notes": "D16: inside an unclosed `{…}` the chord provider owns the position; arpeggio must not shadow it. Here the letter is not directly after `{` so chord completion does not fire either, and the note-suffix guard produces an empty exclusive list.",
-    "decisions": ["D15", "D16"],
     "doc": "A {c/e",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "up", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true},
     "expect": {"plan": "done", "is_incomplete": false, "items": []}
   },
   {
     "name": "arpeggio_octave_from_channel_context",
-    "notes": "D16 + §3.1-12/§3.1-22: structural/schema-level case only. Arpeggio bodies are invariant under a uniform starting-octave shift, so octave is unobservable and the provider intentionally uses a constant base without a channel-context scan. §3.1-31 appends trailing restores to make those bodies octave-neutral.",
-    "decisions": ["D16"],
     "doc": "A o5 c4\n  a",
     "pos": {"line": 1, "character": 3},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "up", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true},
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -272,13 +228,9 @@
   },
   {
     "name": "arpeggio_b_sharp_enharmonic_respelling",
-    "notes": "§3.1-21: B-sharp major resolves to B-sharp/D-double-sharp/F-double-sharp and renders as `b+>eg<`: the typed root stays B-sharp, D-double-sharp respells to E, and F-double-sharp respells to G; §3.1-31 supplies the trailing octave restore. The full 18-item list is pinned because no named chord is skipped.",
-    "decisions": ["D16"],
     "doc": "A b+",
     "pos": {"line": 0, "character": 4},
-    "trigger": null,
-    "settings": {"arpeggio_enabled": true, "arpeggio_pattern": "up", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": false},
-    "data": null,
+    "settings": {"arpeggio_enabled": true},
     "expect": {
       "plan": "done",
       "is_incomplete": false,

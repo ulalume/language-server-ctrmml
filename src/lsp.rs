@@ -41,13 +41,13 @@ use crate::lsp_commands::{
 use crate::utils::is_mml_uri;
 use ctrmml_lang_core::completion::{
     completion_plan, completion_resolve, CompletionPlan, CoreCommand, CoreCompletionList, CoreItem,
-    CoreItemKind, DataPayload, DataRequest, EditRange, InsertFormat, Pos,
+    CoreItemKind, DataPayload, DataRequest, InsertFormat,
 };
 use ctrmml_lang_core::docs::COMPLETION_TRIGGER_CHARACTERS;
 use ctrmml_lang_core::transpose::Direction;
 use ctrmml_lang_core::{
-    build_preview_mml, code_lens_with_config, definition_at, document_symbols,
-    extract_instrument_block, hover_at_utf16, ExtractedBlock, InstrumentType, SymbolKind,
+    build_preview_mml, code_lens, definition_at, document_symbols, extract_instrument_block,
+    hover_at, EditRange, ExtractedBlock, InstrumentType, Pos, SymbolKind,
 };
 
 #[tower_lsp::async_trait]
@@ -266,7 +266,7 @@ impl LanguageServer for Backend {
         let Some(text) = docs.get(&uri) else {
             return Ok(None);
         };
-        let Some(info) = hover_at_utf16(text, position.line, position.character) else {
+        let Some(info) = hover_at(text, position.line, position.character) else {
             return Ok(None);
         };
         Ok(Some(Hover {
@@ -345,12 +345,8 @@ impl LanguageServer for Backend {
             line: position.line,
             character: position.character,
         };
-        let trigger = params
-            .context
-            .and_then(|context| context.trigger_character)
-            .and_then(single_trigger_character);
 
-        let list = match completion_plan(&text, pos, trigger, &settings) {
+        let list = match completion_plan(&text, pos, &settings) {
             CompletionPlan::Done(list) => list,
             CompletionPlan::NeedsData(request) => {
                 let payload = match request {
@@ -376,7 +372,7 @@ impl LanguageServer for Backend {
                         DataPayload::CursorTick(timing)
                     }
                 };
-                completion_resolve(&text, pos, trigger, &settings, payload)
+                completion_resolve(&text, pos, &settings, payload)
             }
         };
         let supports_as_is = self.session().supports_completion_as_is;
@@ -396,7 +392,7 @@ impl LanguageServer for Backend {
             .cloned()
             .unwrap_or_default();
         let mut out = Vec::new();
-        for lens in code_lens_with_config(&text, self.session().client.code_lens) {
+        for lens in code_lens(&text, self.session().client.code_lens) {
             // The lens's anchor span is the entire line; clients are free
             // to position the chip however they like.
             let line = lens.line;
@@ -745,12 +741,6 @@ fn link_command(command: &str) -> Option<(LinkTool, LinkSource)> {
     })
 }
 
-fn single_trigger_character(value: String) -> Option<char> {
-    let mut chars = value.chars();
-    let character = chars.next()?;
-    chars.next().is_none().then_some(character)
-}
-
 fn core_completion_response(list: CoreCompletionList, supports_as_is: bool) -> CompletionResponse {
     CompletionResponse::List(CompletionList {
         is_incomplete: list.is_incomplete,
@@ -850,7 +840,8 @@ fn lsp_document_symbol(symbol: ctrmml_lang_core::DocumentSymbol) -> DocumentSymb
 
 #[cfg(test)]
 mod tests {
-    use ctrmml_lang_core::completion::{CoreTextEdit, InsertSpec};
+    use ctrmml_lang_core::completion::InsertSpec;
+    use ctrmml_lang_core::CoreTextEdit;
 
     use super::*;
 
@@ -1041,14 +1032,14 @@ mod tests {
 
     #[test]
     fn code_lens_policy_preserves_vscode_and_limits_other_clients_to_preview() {
-        let vscode = code_lens_with_config("@1 fm\n", lens_config("Visual Studio Code"));
+        let vscode = code_lens("@1 fm\n", lens_config("Visual Studio Code"));
         let vscode_titles: Vec<&str> = vscode.iter().map(|lens| lens.title.as_str()).collect();
         assert_eq!(
             vscode_titles,
             ["$(folder-opened) Load", "$(save) Save", "$(play) FM"]
         );
 
-        let other = code_lens_with_config("@1 fm\n", lens_config("Zed"));
+        let other = code_lens("@1 fm\n", lens_config("Zed"));
         assert_eq!(other.len(), 1);
         // Codicon markers are dropped, but the play glyph stays so the lens
         // still reads as a button in clients that render titles verbatim.
@@ -1077,7 +1068,7 @@ mod tests {
 
     #[test]
     fn preview_lens_arguments_round_trip_through_handler_parser() {
-        let lens = code_lens_with_config("@7 fm\n", lens_config("Zed"))
+        let lens = code_lens("@7 fm\n", lens_config("Zed"))
             .into_iter()
             .find(|lens| lens.command_id.as_deref() == Some(CMD_PREVIEW_PATCH))
             .expect("FM preview lens");

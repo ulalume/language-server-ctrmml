@@ -1,12 +1,8 @@
 [
   {
     "name": "instrument_types_after_at_number",
-    "notes": "D9: fires at `@N ` exactly. Whole INSTRUMENT_TYPES table, kind TypeParameter, is_incomplete so the editor re-queries; `fm`/`pcm` carry TriggerSuggest (INSTRUMENT_TYPES_TRIGGER_SUGGEST) so the file picker opens right after acceptance; `2op` is the only snippet insert (D18).",
-    "decisions": ["D9", "D17", "D18"],
     "doc": "@1 ",
     "pos": {"line": 0, "character": 3},
-    "trigger": " ",
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": true,
@@ -20,12 +16,8 @@
   },
   {
     "name": "instrument_types_keep_firing_while_typing",
-    "notes": "D9 [RS]: the predicate stays satisfied while the typed text is a prefix of a known keyword (`f`), so the provider re-fires with the same 4 items and a range covering the typed word; is_incomplete lets the editor swap to the FM picker once `fm` is complete. Server-side filtering is NOT applied — the editor filters on filter_text.",
-    "decisions": ["D9", "D17"],
     "doc": "@1 f",
     "pos": {"line": 0, "character": 4},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": true,
@@ -37,12 +29,8 @@
   },
   {
     "name": "rate_offset_fires_after_three_tokens",
-    "notes": "D8: predicate = prefix ends with a space AND tokens (quote-aware) >= 3 AND `@<num>` `pcm` `\"…\"`. Items come strictly from the shared RATE_OFFSET table (label = table label, insert = table snippet), kind Property.",
-    "decisions": ["D8", "D17", "D18"],
     "doc": "@1 pcm \"drums/kick.wav\" ",
     "pos": {"line": 0, "character": 24},
-    "trigger": " ",
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -54,12 +42,8 @@
   },
   {
     "name": "rate_offset_refires_with_four_tokens",
-    "notes": "D8: TS uses `tokens >= 3`, so a second modifier is still offered after `rate=8000 ` (native's `tokens == 3` would stop here).",
-    "decisions": ["D8"],
     "doc": "@1 pcm \"drums/kick.wav\" rate=8000 ",
     "pos": {"line": 0, "character": 34},
-    "trigger": " ",
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -71,12 +55,8 @@
   },
   {
     "name": "fm_keyword_word_boundary_at_fmx",
-    "notes": "ADJUDICATED: the FM predicate is `@<digits>` + required whitespace (megamml side) + `fm` + word boundary (native side) — the strict composite. `@1 fmx` matches no provider and hits the `@`-prefix bail: exclusive empty. megamml previously opened the picker here (behavior-change ledger).",
-    "decisions": ["D11"],
     "doc": "@1 fmx",
     "pos": {"line": 0, "character": 6},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
