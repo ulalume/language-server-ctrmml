@@ -10,131 +10,63 @@ permissions:
 
 jobs:
   verify-version:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
+      - uses: actions/checkout@v7
       - name: Verify tag matches package version
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME#v}"
-          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "ctrmml-lsp") | .version')
-          if [ "${VERSION}" != "${TAG}" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match ctrmml-lsp package version ${VERSION}"
-            exit 1
-          fi
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
 
   build:
     needs: verify-version
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15-intel
-            target: aarch64-apple-darwin
-            os_name: macos
-            arch: arm64
-            archive_ext: tar.gz
-            bin_ext: ""
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            os_name: macos
-            arch: x64
-            archive_ext: tar.gz
-            bin_ext: ""
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            os_name: linux
-            arch: x64
-            archive_ext: tar.gz
-            bin_ext: ""
-          - os: ubuntu-22.04
-            target: aarch64-unknown-linux-gnu
-            os_name: linux
-            arch: arm64
-            archive_ext: tar.gz
-            bin_ext: ""
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-            os_name: windows
-            arch: x64
-            archive_ext: zip
-            bin_ext: ".exe"
-          - os: windows-2022
-            target: aarch64-pc-windows-msvc
-            os_name: windows
-            arch: arm64
-            archive_ext: zip
-            bin_ext: ".exe"
+          - { os: macos-15-intel, target: aarch64-apple-darwin, asset: macos-arm64 }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, asset: macos-x64 }
+          # The oldest runner sets the oldest glibc the binary runs on.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, asset: linux-x64 }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu, asset: linux-arm64 }
+          - { os: windows-2022, target: x86_64-pc-windows-msvc, asset: windows-x64 }
+          - { os: windows-2022, target: aarch64-pc-windows-msvc, asset: windows-arm64 }
 
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Install Linux cross-compiler
-        if: matrix.os == 'ubuntu-22.04' && matrix.target == 'aarch64-unknown-linux-gnu'
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross
-
-      - name: Build
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Package (unix)
-        if: matrix.os != 'windows-2022'
+      # vscode-ctrmml and zed-ctrmml download the archives by these names.
+      - name: Package
         shell: bash
         run: |
-          set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
-          BIN="ctrmml-lsp${{ matrix.bin_ext }}"
-          SRC="target/${{ matrix.target }}/release/${BIN}"
-          DEST_DIR="dist"
-          mkdir -p "${DEST_DIR}"
-          mkdir -p package
-          cp "${SRC}" "package/${BIN}"
-          tar -czf "${DEST_DIR}/ctrmml-lsp-${VERSION}-${{ matrix.os_name }}-${{ matrix.arch }}.${{ matrix.archive_ext }}" -C package "${BIN}"
+          mkdir dist
+          out="../../../dist/ctrmml-lsp-${GITHUB_REF_NAME#v}-${{ matrix.asset }}"
+          cd "target/${{ matrix.target }}/release"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$out.zip" ctrmml-lsp.exe
+          else
+            tar -czf "$out.tar.gz" ctrmml-lsp
+          fi
 
-      - name: Package (windows)
-        if: matrix.os == 'windows-2022'
-        shell: pwsh
-        run: |
-          $version = $env:GITHUB_REF_NAME -replace '^v',''
-          $bin = "ctrmml-lsp${{ matrix.bin_ext }}"
-          $src = "target/${{ matrix.target }}/release/${bin}"
-          $dest = "dist"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          Copy-Item $src $bin
-          $zip = "${dest}/ctrmml-lsp-${version}-${{ matrix.os_name }}-${{ matrix.arch }}.${{ matrix.archive_ext }}"
-          Compress-Archive -Path $bin -DestinationPath $zip -Force
-
-      - name: Upload Release Assets
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: dist-${{ matrix.os_name }}-${{ matrix.arch }}
+          name: dist-${{ matrix.asset }}
           path: dist/*
 
   release:
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-
-      - name: Upload Release Assets
-        uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
