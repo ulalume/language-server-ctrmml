@@ -308,7 +308,7 @@ impl LanguageServer for Backend {
     }
 
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
-        Ok(self.execute(&params.command, &params.arguments).await)
+        Ok(self.execute(params.command, params.arguments).await)
     }
 
     async fn shutdown(&self) -> Result<()> {
