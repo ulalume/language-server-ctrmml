@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::completion::{byte_offset_to_utf16_character, EditRange, Pos};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PsgTokenKind {
     /// `value[>target][:length]`: volumes `0..=15` over `length` frames, which
@@ -21,6 +22,7 @@ pub enum PsgTokenKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct PsgToken {
     #[serde(flatten)]
     pub kind: PsgTokenKind,

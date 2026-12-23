@@ -4,6 +4,7 @@ use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 
 /// Zero-based document position. `character` is measured in UTF-16 code units.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct Pos {
     /// Zero-based line number.
     pub line: u32,
@@ -13,6 +14,7 @@ pub struct Pos {
 
 /// A completion response independent of LSP or Monaco types.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CoreCompletionList {
     /// Completion items in provider-defined display order.
     pub items: Vec<CoreItem>,
@@ -28,6 +30,7 @@ impl CoreCompletionList {
 
 /// Editor-neutral completion item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CoreItem {
     /// Primary text displayed for the item.
     pub label: String,
@@ -57,6 +60,7 @@ pub struct CoreItem {
 
 /// Editor-neutral completion item categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "snake_case")]
 pub enum CoreItemKind {
     /// Callable command or function.
@@ -81,6 +85,7 @@ pub enum CoreItemKind {
 
 /// Text and editor insertion options for a completion item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct InsertSpec {
     /// Plain text or snippet source inserted into the document.
     pub text: String,
@@ -93,6 +98,7 @@ pub struct InsertSpec {
 
 /// Syntax interpretation for inserted completion text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub enum InsertFormat {
     /// Insert text without interpreting snippet placeholders.
     #[serde(rename = "plain")]
@@ -104,6 +110,7 @@ pub enum InsertFormat {
 
 /// Explicit edit range; both positions use UTF-16 character offsets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct EditRange {
     /// Inclusive start position of the replaced range.
     pub start: Pos,
@@ -120,6 +127,7 @@ impl EditRange {
 
 /// An editor-neutral text edit applied alongside a completion.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CoreTextEdit {
     /// Document range replaced by this edit.
     pub range: EditRange,
@@ -129,6 +137,7 @@ pub struct CoreTextEdit {
 
 /// Editor actions supported after accepting a completion item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "snake_case")]
 pub enum CoreCommand {
     /// Ask the editor to open completion suggestions again.
@@ -137,6 +146,7 @@ pub enum CoreCommand {
 
 /// User-configurable completion behavior.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(default)]
 pub struct CompletionSettings {
     /// Whether arpeggio completions are enabled.
@@ -166,6 +176,7 @@ impl Default for CompletionSettings {
 
 /// Available arpeggio traversal patterns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "lowercase")]
 pub enum ArpeggioPattern {
     /// Ascend through chord tones.
@@ -202,6 +213,7 @@ impl<'de> Deserialize<'de> for ArpeggioPattern {
 
 /// Rendering modes for chord completions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "snake_case")]
 pub enum ChordStackMode {
     /// Adjust octaves so chord tones rise monotonically.
@@ -230,6 +242,7 @@ fn normalize_setting_variant(value: &str) -> String {
 
 /// Host data requested by a completion provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "snake_case")]
 pub enum DataRequest {
     /// Request PCM paths reachable from the current document.
@@ -247,6 +260,7 @@ pub enum DataRequest {
 
 /// Host-supplied data used to resolve a completion request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "snake_case")]
 pub enum DataPayload {
     /// Relative PCM paths reachable from the current document.
@@ -261,6 +275,7 @@ pub enum DataPayload {
 
 /// One converted FM patch supplied by a host adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct FmPatchData {
     /// Slash-separated path relative to a configured instrument root.
     pub rel_path: String,
@@ -274,6 +289,7 @@ pub struct FmPatchData {
 
 /// Compiled timing information at the completion cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CursorTickData {
     /// Absolute tick at the cursor.
     pub tick: u32,
@@ -283,6 +299,7 @@ pub struct CursorTickData {
 
 /// First-stage completion result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub enum CompletionPlan {
     /// Completion finished without host data.
     #[serde(rename = "done")]

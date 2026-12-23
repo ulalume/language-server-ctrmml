@@ -5,6 +5,8 @@
 
 /// A `numerator / denominator` time signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct TimeSignature {
     pub numerator: u32,
     pub denominator: u32,

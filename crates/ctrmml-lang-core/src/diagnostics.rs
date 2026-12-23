@@ -33,6 +33,7 @@ pub struct CheckMessage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Error,
@@ -41,6 +42,7 @@ pub enum Severity {
 
 /// A check message placed on the document.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CheckDiagnostic {
     pub severity: Severity,
     pub message: String,
@@ -79,6 +81,7 @@ pub fn check_report_to_diagnostics(text: &str, report: &CheckReport) -> Vec<Chec
 
 /// A sounding event's position: 0-based line and 0-based byte column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct PlaybackPosition {
     pub line: u32,
     pub col: u32,

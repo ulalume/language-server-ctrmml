@@ -18,6 +18,7 @@ use crate::string_model::BorrowedLinesModel;
 use crate::track_selector::LineReader;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct ExtractedBlock {
     pub instrument_number: u32,
     pub instrument_type: InstrumentType,

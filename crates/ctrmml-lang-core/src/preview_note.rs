@@ -47,6 +47,7 @@ const DEFAULT_VOLUME: u32 = 15;
 /// Result of `preview_note_at` — enough information for the host to
 /// decide which synth voice to play and how long to sustain it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct PreviewNoteHit {
     /// 0-127 MIDI pitch. Already clamped to the legal range.
     pub midi: u8,
@@ -168,6 +169,7 @@ fn natural_semitone(letter: char) -> Option<i32> {
 
 /// The playback context at a cursor: what the commands before it set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CursorContext {
     /// 0-based line of the enclosing track selector; `None` outside every
     /// track.

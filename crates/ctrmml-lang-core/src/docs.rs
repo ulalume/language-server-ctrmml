@@ -4,6 +4,7 @@
 use serde::Serialize;
 
 #[derive(Serialize, Clone, Copy)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct DocEntry {
     /// Lookup key. For commands this is the `filterText`-equivalent
     /// (`"o"`, `"V"`, `"_{"`, `"notes"`); for keyword/value entries
@@ -1033,6 +1034,7 @@ pub fn track_doc(label: &str) -> Option<&'static str> {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct AllDocs {
     pub meta_keywords: &'static [DocEntry],
     pub meta_keywords_trigger_suggest: &'static [&'static str],

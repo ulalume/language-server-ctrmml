@@ -13,6 +13,8 @@
 
 /// One letter/digit/star token within a leading selector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct LeadingTrackSpan {
     pub track_id: u32,
     /// Byte offset of the span start within the line.
@@ -23,6 +25,8 @@ pub struct LeadingTrackSpan {
 
 /// A leading track selector parsed from the start of a line.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct LeadingTrackSelector {
     pub spans: Vec<LeadingTrackSpan>,
     /// Byte offset just past the last span (before any trailing whitespace).

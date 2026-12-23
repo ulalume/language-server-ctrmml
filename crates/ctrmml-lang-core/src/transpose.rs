@@ -91,6 +91,8 @@ pub struct Selection {
 /// Edit operation returned by [`transpose_selection`]: replace the
 /// selection range with `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct TransposeEdit {
     pub start_line_number: u32,
     pub start_column: u32,

@@ -26,6 +26,8 @@ use crate::track_selector::{parse_leading_track_selector, LineReader};
 
 /// One instrument-block region.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct InstrumentBlock {
     /// 1-based line where the `@N` header lives.
     pub start_line: u32,

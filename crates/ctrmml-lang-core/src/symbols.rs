@@ -54,6 +54,7 @@ pub fn definition_at(text: &str, line: u32, character: u32) -> Option<EditRange>
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "lowercase")]
 pub enum SymbolKind {
     /// `#title`, `#platform`, …
@@ -68,6 +69,7 @@ pub enum SymbolKind {
 
 /// One outline entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct DocumentSymbol {
     pub name: String,
     pub detail: Option<String>,

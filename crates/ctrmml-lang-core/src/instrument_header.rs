@@ -14,6 +14,7 @@ const KEYWORD_LOOKAHEAD: u32 = 3;
 
 /// Instrument type of an `@N` definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 #[serde(rename_all = "lowercase")]
 pub enum InstrumentType {
     Fm,

@@ -34,6 +34,7 @@ use crate::track_selector::{parse_leading_track_selector, LineReader};
 
 /// One emitted lens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct CodeLens {
     /// 0-based line index where the lens should anchor.
     pub line: u32,

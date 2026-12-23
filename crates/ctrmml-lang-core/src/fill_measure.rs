@@ -16,6 +16,7 @@ use crate::track_selector::{find_enclosing_track_selector, LineReader};
 
 /// A fill that applies at a position.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct FillMeasurePlan {
     pub numerator: u32,
     pub denominator: u32,
@@ -34,6 +35,7 @@ impl FillMeasurePlan {
 
 /// The insertion that fills the measure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct FillMeasureEdit {
     /// The rests inserted; empty when the edit only closes a full measure.
     pub rests: String,
