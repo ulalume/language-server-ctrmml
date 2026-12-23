@@ -1,12 +1,8 @@
 [
   {
     "name": "meta_keywords_after_hash",
-    "notes": "D6: range starts AFTER the `#` (character 1) and the insert carries no `#` (RS mechanism); TriggerSuggest only on the 4 value-taking keywords. Table detail/filter/sort rendering is shared, and §3.1-4 requires documentation to be absent when the table doc is empty (asserted on #author).",
-    "decisions": ["D6", "D17"],
     "doc": "#ti",
     "pos": {"line": 0, "character": 3},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -29,12 +25,8 @@
   },
   {
     "name": "meta_keywords_require_hash_as_first_non_ws",
-    "notes": "D6 strict predicate: `#` must be the first non-whitespace character of the line, so `x #ti` yields NO meta keywords and falls through to the command fallback.",
-    "decisions": ["D6", "D19"],
     "doc": "x #ti",
     "pos": {"line": 0, "character": 5},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": true,
@@ -46,12 +38,8 @@
   },
   {
     "name": "meta_value_platform",
-    "notes": "D7: PLATFORM_VALUES verbatim from docs.rs, kind Value, insertText = table insert, explicit (here empty) range at the cursor.",
-    "decisions": ["D7", "D17"],
     "doc": "#platform ",
     "pos": {"line": 0, "character": 10},
-    "trigger": " ",
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -63,12 +51,8 @@
   },
   {
     "name": "meta_value_option",
-    "notes": "D7: OPTION_VALUES has exactly one entry.",
-    "decisions": ["D7"],
     "doc": "#option ",
     "pos": {"line": 0, "character": 8},
-    "trigger": " ",
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -79,12 +63,8 @@
   },
   {
     "name": "meta_value_timesig",
-    "notes": "D7: native gains #timesig values; TIMESIG_VALUES order is table order (3/4, 4/4, 5/4, 6/8, no).",
-    "decisions": ["D7"],
     "doc": "#timesig ",
     "pos": {"line": 0, "character": 9},
-    "trigger": " ",
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -99,12 +79,8 @@
   },
   {
     "name": "meta_value_group",
-    "notes": "D7: native gains #group values.",
-    "decisions": ["D7"],
     "doc": "#group ",
     "pos": {"line": 0, "character": 7},
-    "trigger": " ",
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -116,12 +92,8 @@
   },
   {
     "name": "meta_value_still_offered_after_typing_starts",
-    "notes": "D7: native's 'stop offering once the value is being typed' predicate is dropped — the TS predicate (whitespace after the keyword) keeps firing and the range covers the typed word.",
-    "decisions": ["D7", "D17"],
     "doc": "#platform me",
     "pos": {"line": 0, "character": 12},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -133,12 +105,8 @@
   },
   {
     "name": "meta_value_timesig_replaces_punctuated_token",
-    "notes": "§3.1-16: the value-token range includes `/`, so accepting `3/4` replaces `3/` instead of producing a duplicated fraction.",
-    "decisions": ["D7", "D17"],
     "doc": "#timesig 3/",
     "pos": {"line": 0, "character": 11},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -154,12 +122,8 @@
   },
   {
     "name": "meta_value_platform_replaces_hyphenated_token",
-    "notes": "§3.1-16: the value-token range includes `-`, so accepting a platform replaces the entire typed `mega-` fragment.",
-    "decisions": ["D7", "D17"],
     "doc": "#platform mega-",
     "pos": {"line": 0, "character": 15},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,
@@ -171,12 +135,8 @@
   },
   {
     "name": "at_meta_two_table_items",
-    "notes": "D10: exactly the 2 AT_META_COMPLETION_LABELS entries (`@<num>`, `@M<num>`); `@E<num>`/`@P<num>` stay hover-only. Kind Struct, range starts after the `@`, snippet inserts.",
-    "decisions": ["D10", "D17", "D18"],
     "doc": "@M",
     "pos": {"line": 0, "character": 2},
-    "trigger": null,
-    "data": null,
     "expect": {
       "plan": "done",
       "is_incomplete": false,

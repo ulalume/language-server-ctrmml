@@ -1,24 +1,16 @@
 [
   {
     "name": "fm_patches_plan_requests_data",
-    "notes": "Plan phase at `@N fm` (cursor immediately after the keyword, no trailing space yet) asks the host for the converted patch list.",
-    "decisions": ["D11"],
     "doc": "@1 fm",
     "pos": {"line": 0, "character": 5},
-    "trigger": null,
-    "data": null,
     "expect": {"plan": {"needs": "fm_patches"}}
   },
   {
     "name": "fm_patches_resolve_flat_list",
-    "notes": "D11 [TS]: one flat item per patch in payload order, rel-path labels (`path` / `path — name` for a single named patch / `path: name` inside a multi-patch file), detail = patch name or `<EXT> instrument`, 4-digit index sortText, `Default FM template` always appended last with sortText `~default`. Insert = the TS paramText transform: drop the `@N fm` header line, keep its trailing comment, prefix one space, strip trailing newlines. Replace range runs from just after `fm` to end of line.",
-    "decisions": ["D11", "D17", "D18"],
     "doc": "@1 fm ",
     "pos": {"line": 0, "character": 6},
-    "trigger": " ",
     "data": {
-      "kind": "fm_patches",
-      "patches": [
+      "fm_patches": [
         {"rel_path": "inst/bass.dmp", "name": null, "mml": "@1 fm\n; ALG  FB\n    4   7\n", "has_macros": false},
         {"rel_path": "inst/lead.vgi", "name": "Lead", "mml": "@1 fm ; Lead\n; ALG  FB\n    5   3\n", "has_macros": false},
         {"rel_path": "inst/multi.dmp", "name": "Pad", "mml": "@1 fm ; Pad\n; ALG  FB\n    2   0\n", "has_macros": false},
@@ -39,12 +31,9 @@
   },
   {
     "name": "fm_patches_empty_payload_offers_template_only",
-    "notes": "D11/D20: an empty payload (no converter, no instrument files) still yields the always-appended template — the FM provider is never an empty exclusive result.",
-    "decisions": ["D11", "D20"],
     "doc": "@1 fm ",
     "pos": {"line": 0, "character": 6},
-    "trigger": " ",
-    "data": {"kind": "fm_patches", "patches": []},
+    "data": {"fm_patches": []},
     "expect": {
       "plan": {"needs": "fm_patches"},
       "is_incomplete": false,
@@ -56,14 +45,10 @@
   },
   {
     "name": "fm_patches_delete_existing_param_block",
-    "notes": "D13: collectInstrumentParamLines scans from the line after the cursor; it collects the pending comment line `; ALG  FB` and the parameter line `    3   4`, then stops at the blank line (params already seen). The additional edit deletes whole lines 1..2 (start of line 1 to start of line 3), so re-picking a patch replaces rather than duplicates the block. Not at EOF here, so the edit ends at column 0 of the line after the last param line.",
-    "decisions": ["D13"],
     "doc": "@1 fm \n; ALG  FB\n    3   4\n\nA c",
     "pos": {"line": 0, "character": 6},
-    "trigger": " ",
     "data": {
-      "kind": "fm_patches",
-      "patches": [
+      "fm_patches": [
         {"rel_path": "inst/bass.dmp", "name": "Bass", "mml": "@1 fm ; Bass\n; ALG  FB\n    4   7\n", "has_macros": false}
       ]
     },
@@ -79,14 +64,10 @@
   },
   {
     "name": "fm_patches_delete_unindented_param_block",
-    "notes": "§3.1-28: column-0 parameter rows consist entirely of the parameter charset even though their leading digits also parse as a track selector, so the deletion edit covers lines 1 through 3 and ends at (4, 0).",
-    "decisions": ["D13"],
     "doc": "@1 fm \n; ALG  FB\n3 4\n31 0 0 5\n\nA c",
     "pos": {"line": 0, "character": 6},
-    "trigger": " ",
     "data": {
-      "kind": "fm_patches",
-      "patches": [
+      "fm_patches": [
         {
           "rel_path": "inst/bass.dmp",
           "name": "Bass",
@@ -118,15 +99,11 @@
   },
   {
     "name": "fm_patches_hierarchy_file_level",
-    "notes": "D12 / §3.1-7 with fm_picker_hierarchy=true and more than one distinct file: single-patch files collapse to flat-content patch items while retaining rel-path sort_text; multi-patch files become a file-level step keyed by REL PATH (not basename) that inserts ` <relpath>/` and re-triggers completion. The template is still appended. label_description (the patch count / file basename badge) is part of the core item model but is not expressible in this fixture schema and is therefore not asserted.",
-    "decisions": ["D12", "D17"],
     "doc": "@1 fm ",
     "pos": {"line": 0, "character": 6},
-    "trigger": " ",
-    "settings": {"arpeggio_enabled": false, "arpeggio_pattern": "up", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": true},
+    "settings": {"fm_picker_hierarchy": true},
     "data": {
-      "kind": "fm_patches",
-      "patches": [
+      "fm_patches": [
         {"rel_path": "inst/bass.dmp", "name": "Bass", "mml": "@1 fm ; Bass\n; ALG  FB\n    4   7\n", "has_macros": false},
         {"rel_path": "inst/multi.dmp", "name": "Pad", "mml": "@1 fm ; Pad\n; ALG  FB\n    2   0\n", "has_macros": false},
         {"rel_path": "inst/multi.dmp", "name": "Brass", "mml": "@1 fm ; Brass\n; ALG  FB\n    6   1\n", "has_macros": true}
@@ -144,15 +121,11 @@
   },
   {
     "name": "fm_patches_hierarchy_patch_fragment",
-    "notes": "D12 second step: the typed fragment `inst/multi.dmp/` (everything after `fm ` up to the last `/`) selects one file by rel path, so only that file's patches are listed and the template is NOT appended. Insert bodies use the same paramText transform as the flat list (core-rendered — native's raw ` {mml}` would re-emit the `@N fm` header). detail (`[macros]` in native) is not asserted: D12 does not restate the item shape.",
-    "decisions": ["D12"],
     "doc": "@1 fm inst/multi.dmp/",
     "pos": {"line": 0, "character": 21},
-    "trigger": "/",
-    "settings": {"arpeggio_enabled": false, "arpeggio_pattern": "up", "chord_stack_mode": "stack_up", "fm_picker_hierarchy": true},
+    "settings": {"fm_picker_hierarchy": true},
     "data": {
-      "kind": "fm_patches",
-      "patches": [
+      "fm_patches": [
         {"rel_path": "inst/bass.dmp", "name": "Bass", "mml": "@1 fm ; Bass\n; ALG  FB\n    4   7\n", "has_macros": false},
         {"rel_path": "inst/multi.dmp", "name": "Pad", "mml": "@1 fm ; Pad\n; ALG  FB\n    2   0\n", "has_macros": false},
         {"rel_path": "inst/multi.dmp", "name": "Brass", "mml": "@1 fm ; Brass\n; ALG  FB\n    6   1\n", "has_macros": true}

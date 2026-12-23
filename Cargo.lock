@@ -197,6 +197,7 @@ name = "ctrmml-lang-core"
 version = "0.9.0"
 dependencies = [
  "serde",
+ "serde_json",
  "tsify",
  "wasm-bindgen",
 ]
