@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use walkdir::{DirEntry, WalkDir};
 
-use crate::utils::{is_fm_instrument, is_wav};
+use crate::utils::{has_extension, is_fm_instrument};
 
 /// A listing older than this is refreshed in the background on next use.
 const RESCAN_AFTER: Duration = Duration::from_secs(5);
@@ -93,7 +93,7 @@ pub(crate) fn scan(root: &Path) -> RootFiles {
             continue;
         }
         let path = entry.path();
-        if is_wav(path) {
+        if has_extension(path, &["wav"]) {
             files.wav.push(path.to_path_buf());
         } else if is_fm_instrument(path) {
             let metadata = std::fs::metadata(path).ok();

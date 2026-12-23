@@ -4,11 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use tokio::process::Command as TokioCommand;
 
 use crate::backend::Backend;
 use crate::ctrmml_cmd::{expect_success, run_ctrmml_cmd};
-use crate::utils::uri_to_path;
+use crate::utils::{has_extension, uri_to_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LinkTool {
@@ -52,63 +51,27 @@ impl LinkTool {
         ]
     }
 
-    /// The default outputs for files linked in `dir`.
-    fn outputs_in(self, dir: &Path) -> LinkOutputs {
+    /// The files a run writes: `[rom]`, or `[seq, pcm, asm header, C
+    /// header]`. Names left out of `output` get defaults in `dir`.
+    fn outputs(self, dir: &Path, output: &LinkConfigOutput) -> Vec<PathBuf> {
+        let file =
+            |name: &Option<String>, default: &str| dir.join(name.as_deref().unwrap_or(default));
         match self {
-            Self::Mdslink => LinkOutputs::Mdslink {
-                seq: dir.join("mdsseq.bin"),
-                pcm: dir.join("mdspcm.bin"),
-            },
-            Self::Quickrom => LinkOutputs::Quickrom {
-                rom: dir.join("quickrom.bin"),
-            },
-        }
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum LinkOutputs {
-    Mdslink { seq: PathBuf, pcm: PathBuf },
-    Quickrom { rom: PathBuf },
-}
-
-impl LinkOutputs {
-    fn add_args(&self, cmd: &mut TokioCommand) {
-        match self {
-            Self::Mdslink { seq, pcm } => {
-                cmd.arg("--output")
-                    .arg(seq)
-                    .arg(pcm)
-                    .arg("--asm-header")
-                    .arg(seq.with_extension("inc"))
-                    .arg("--c-header")
-                    .arg(seq.with_extension("h"));
+            Self::Mdslink => {
+                let seq = file(&output.seq, "mdsseq.bin");
+                let pcm = file(&output.pcm, "mdspcm.bin");
+                let (asm, c) = (seq.with_extension("inc"), seq.with_extension("h"));
+                vec![seq, pcm, asm, c]
             }
-            Self::Quickrom { rom } => {
-                cmd.arg("--out").arg(rom);
-            }
-        }
-    }
-
-    fn report(&self, roots: &[PathBuf]) -> String {
-        let show = |path: &Path| relative_path_display(path, roots);
-        match self {
-            Self::Mdslink { seq, pcm } => format!(
-                "mdslink outputs: {}, {}, {}, {}",
-                show(seq),
-                show(pcm),
-                show(&seq.with_extension("inc")),
-                show(&seq.with_extension("h"))
-            ),
-            Self::Quickrom { rom } => format!("quickrom output: {}", show(rom)),
+            Self::Quickrom => vec![file(&output.rom, "quickrom.bin")],
         }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct LinkJob {
     inputs: Vec<PathBuf>,
-    outputs: LinkOutputs,
+    outputs: Vec<PathBuf>,
     warning: Option<String>,
 }
 
@@ -118,7 +81,7 @@ struct LinkConfig {
     output: Option<LinkConfigOutput>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct LinkConfigOutput {
     seq: Option<String>,
     pcm: Option<String>,
@@ -134,22 +97,34 @@ impl Backend {
         source: LinkSource,
         uri: &str,
     ) -> Result<String, String> {
-        let path = uri_to_path(uri).ok_or_else(|| "invalid file uri".to_string())?;
+        let name = tool.name();
+        let path = uri_to_path(uri).ok_or("invalid file uri")?;
         let roots = self.session().roots.clone();
-        let plan_roots = roots.clone();
-        let job = tokio::task::spawn_blocking(move || plan(tool, source, &path, &plan_roots))
+        let job = tokio::task::spawn_blocking(move || plan(tool, source, &path, &roots))
             .await
-            .map_err(|e| format!("{} failed: {e}", tool.name()))??;
+            .map_err(|e| format!("{name} failed: {e}"))??;
 
         let cmd_path = self.command_path().await?;
-        let output = run_ctrmml_cmd(&cmd_path, tool.name(), None, |cmd| {
-            job.outputs.add_args(cmd);
+        let output = run_ctrmml_cmd(&cmd_path, name, None, |cmd| {
+            match job.outputs.as_slice() {
+                [seq, pcm, asm, c] => cmd
+                    .args([Path::new("--output"), seq, pcm])
+                    .args([Path::new("--asm-header"), asm])
+                    .args([Path::new("--c-header"), c]),
+                outputs => cmd.arg("--out").args(outputs),
+            };
             cmd.args(&job.inputs);
         })
         .await?;
-        expect_success(&output, tool.name())?;
+        expect_success(&output, name)?;
 
-        let mut message = job.outputs.report(&roots);
+        let written: Vec<String> = job
+            .outputs
+            .iter()
+            .map(|path| relative_path_display(path, &self.session().roots))
+            .collect();
+        let plural = if written.len() > 1 { "s" } else { "" };
+        let mut message = format!("{name} output{plural}: {}", written.join(", "));
         if let Some(warning) = job.warning {
             message.push_str(";\n\n**warning**: ");
             message.push_str(&warning);
@@ -164,60 +139,44 @@ fn plan(
     path: &Path,
     roots: &[PathBuf],
 ) -> Result<LinkJob, String> {
-    match source {
-        LinkSource::File => {
-            let dir = path
-                .parent()
-                .ok_or_else(|| "invalid file path".to_string())?;
-            let outputs = match tool {
-                LinkTool::Mdslink => tool.outputs_in(dir),
-                LinkTool::Quickrom => LinkOutputs::Quickrom {
-                    rom: path.with_extension("bin"),
-                },
-            };
-            Ok(LinkJob {
-                inputs: vec![path.to_path_buf()],
-                outputs,
-                warning: None,
-            })
-        }
-        LinkSource::Directory => {
-            let dir = containing_dir(path)?;
-            let (inputs, warning) = directory_inputs(tool, &dir)?;
-            Ok(LinkJob {
-                inputs,
-                outputs: tool.outputs_in(&dir),
-                warning,
-            })
-        }
-        LinkSource::Config => {
-            let start_dir = containing_dir(path)?;
-            let root = workspace_root(&start_dir, roots);
-            let config_path = find_config(tool, &start_dir, root.as_deref()).ok_or_else(|| {
-                let root_label = root
-                    .as_ref()
-                    .map(|root| root.display().to_string())
-                    .unwrap_or_else(|| "filesystem root".to_string());
-                format!(
-                    "{} not found (searched from {} up to {})",
-                    tool.config_name(),
-                    start_dir.display(),
-                    root_label
-                )
-            })?;
-            read_config(tool, &config_path)
-        }
+    if source == LinkSource::File {
+        let dir = path.parent().ok_or("invalid file path")?;
+        return Ok(LinkJob {
+            inputs: vec![path.to_path_buf()],
+            outputs: match tool {
+                LinkTool::Mdslink => tool.outputs(dir, &LinkConfigOutput::default()),
+                LinkTool::Quickrom => vec![path.with_extension("bin")],
+            },
+            warning: None,
+        });
     }
-}
 
-/// `path` itself when it is a directory, else its parent.
-fn containing_dir(path: &Path) -> Result<PathBuf, String> {
-    if path.is_dir() {
-        return Ok(path.to_path_buf());
+    let dir = if path.is_dir() {
+        Some(path)
+    } else {
+        path.parent()
+    };
+    let dir = dir.ok_or("invalid file path")?;
+    if source == LinkSource::Directory {
+        let (inputs, warning) = directory_inputs(tool, dir)?;
+        return Ok(LinkJob {
+            inputs,
+            outputs: tool.outputs(dir, &LinkConfigOutput::default()),
+            warning,
+        });
     }
-    path.parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "invalid file path".to_string())
+    let root = workspace_root(dir, roots);
+    let config_path = find_config(tool, dir, root.as_deref()).ok_or_else(|| {
+        format!(
+            "{} not found (searched from {} up to {})",
+            tool.config_name(),
+            dir.display(),
+            root.map_or("filesystem root".to_string(), |root| {
+                root.display().to_string()
+            })
+        )
+    })?;
+    read_config(tool, &config_path)
 }
 
 /// The `.mml` / `.mds` files directly in `dir`, sorted, and a warning
@@ -229,14 +188,10 @@ fn directory_inputs(tool: LinkTool, dir: &Path) -> Result<(Vec<PathBuf>, Option<
     let mut ignored_dirs = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_file() {
-            if is_link_input(&path) {
-                inputs.push(path);
-            }
-        } else if path.is_dir() && directory_has_inputs(&path) {
-            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
-                ignored_dirs.push(name.to_string());
-            }
+        if is_link_input(&path) {
+            inputs.push(path);
+        } else if directory_has_inputs(&path) {
+            ignored_dirs.push(entry.file_name().to_string_lossy().into_owned());
         }
     }
     if inputs.is_empty() {
@@ -244,7 +199,6 @@ fn directory_inputs(tool: LinkTool, dir: &Path) -> Result<(Vec<PathBuf>, Option<
     }
     inputs.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
     ignored_dirs.sort();
-    ignored_dirs.dedup();
     let warning = (!ignored_dirs.is_empty()).then(|| {
         format!(
             "{} directory is non-recursive; ignored files in subdirectories: {}",
@@ -256,86 +210,45 @@ fn directory_inputs(tool: LinkTool, dir: &Path) -> Result<(Vec<PathBuf>, Option<
 }
 
 fn is_link_input(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("mml") || ext.eq_ignore_ascii_case("mds"))
+    has_extension(path, &["mml", "mds"]) && path.is_file()
 }
 
 fn directory_has_inputs(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().any(|entry| {
-            let path = entry.path();
-            path.is_file() && is_link_input(&path)
-        })
-    })
+    std::fs::read_dir(dir)
+        .is_ok_and(|entries| entries.flatten().any(|entry| is_link_input(&entry.path())))
 }
 
 /// The tool's config file in `start_dir` or the nearest directory above
 /// it, stopping at `limit`.
 fn find_config(tool: LinkTool, start_dir: &Path, limit: Option<&Path>) -> Option<PathBuf> {
-    let mut current = start_dir;
-    loop {
-        let candidate = current.join(tool.config_name());
+    for dir in start_dir.ancestors() {
+        let candidate = dir.join(tool.config_name());
         if candidate.is_file() {
             return Some(candidate);
         }
-        if limit == Some(current) {
-            return None;
+        if limit == Some(dir) {
+            break;
         }
-        current = current.parent()?;
     }
+    None
 }
 
 fn read_config(tool: LinkTool, config_path: &Path) -> Result<LinkJob, String> {
-    let text = std::fs::read_to_string(config_path)
-        .map_err(|e| format!("failed to read {}: {e}", config_path.display()))?;
-    let config: LinkConfig = serde_json::from_str(&text)
-        .map_err(|e| format!("failed to parse {}: {e}", config_path.display()))?;
+    let shown = config_path.display();
+    let text =
+        std::fs::read_to_string(config_path).map_err(|e| format!("failed to read {shown}: {e}"))?;
+    let config: LinkConfig =
+        serde_json::from_str(&text).map_err(|e| format!("failed to parse {shown}: {e}"))?;
     if config.inputs.is_empty() {
-        return Err(format!(
-            "{} has no inputs: {}",
-            tool.config_name(),
-            config_path.display()
-        ));
+        return Err(format!("{} has no inputs: {shown}", tool.config_name()));
     }
-    let base_dir = config_path
-        .parent()
-        .ok_or_else(|| format!("invalid {} path", tool.config_name()))?;
-    let inputs = config
-        .inputs
-        .iter()
-        .map(|input| resolve_path(base_dir, input))
-        .collect();
-    let configured = |pick: fn(&LinkConfigOutput) -> Option<&String>| {
-        config
-            .output
-            .as_ref()
-            .and_then(pick)
-            .map(|value| resolve_path(base_dir, value))
-    };
-    let outputs = match tool.outputs_in(base_dir) {
-        LinkOutputs::Mdslink { seq, pcm } => LinkOutputs::Mdslink {
-            seq: configured(|output| output.seq.as_ref()).unwrap_or(seq),
-            pcm: configured(|output| output.pcm.as_ref()).unwrap_or(pcm),
-        },
-        LinkOutputs::Quickrom { rom } => LinkOutputs::Quickrom {
-            rom: configured(|output| output.rom.as_ref()).unwrap_or(rom),
-        },
-    };
+    // Joining keeps an absolute path as it is.
+    let dir = config_path.parent().unwrap_or(Path::new(""));
     Ok(LinkJob {
-        inputs,
-        outputs,
+        inputs: config.inputs.iter().map(|input| dir.join(input)).collect(),
+        outputs: tool.outputs(dir, &config.output.unwrap_or_default()),
         warning: None,
     })
-}
-
-fn resolve_path(base_dir: &Path, value: &str) -> PathBuf {
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        path
-    } else {
-        base_dir.join(path)
-    }
 }
 
 /// The deepest workspace root containing `path`, compared after resolving
@@ -369,18 +282,11 @@ mod tests {
         let mdslink = plan(LinkTool::Mdslink, LinkSource::File, song, &[]).expect("plan");
         assert_eq!(
             mdslink.outputs,
-            LinkOutputs::Mdslink {
-                seq: PathBuf::from("/w/songs/mdsseq.bin"),
-                pcm: PathBuf::from("/w/songs/mdspcm.bin"),
-            }
+            ["mdsseq.bin", "mdspcm.bin", "mdsseq.inc", "mdsseq.h"]
+                .map(|name| Path::new("/w/songs").join(name))
         );
         let quickrom = plan(LinkTool::Quickrom, LinkSource::File, song, &[]).expect("plan");
-        assert_eq!(
-            quickrom.outputs,
-            LinkOutputs::Quickrom {
-                rom: PathBuf::from("/w/songs/a.bin"),
-            }
-        );
+        assert_eq!(quickrom.outputs, [Path::new("/w/songs/a.bin")]);
     }
 
     #[test]
@@ -404,12 +310,7 @@ mod tests {
             job.warning.as_deref(),
             Some("quickrom directory is non-recursive; ignored files in subdirectories: extra")
         );
-        assert_eq!(
-            job.outputs,
-            LinkOutputs::Quickrom {
-                rom: root.join("quickrom.bin"),
-            }
-        );
+        assert_eq!(job.outputs, [root.join("quickrom.bin")]);
     }
 
     #[test]
@@ -433,10 +334,7 @@ mod tests {
         assert_eq!(job.inputs, [root.join("songs/a.mml")]);
         assert_eq!(
             job.outputs,
-            LinkOutputs::Mdslink {
-                seq: root.join("out/seq.bin"),
-                pcm: root.join("mdspcm.bin"),
-            }
+            ["out/seq.bin", "mdspcm.bin", "out/seq.inc", "out/seq.h"].map(|name| root.join(name))
         );
 
         let missing = plan(
