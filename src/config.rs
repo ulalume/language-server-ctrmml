@@ -258,7 +258,8 @@ mod tests {
         assert!(vscode
             .client
             .client_commands
-            .contains(&CMD_PREVIEW_PATCH.to_string()));
+            .iter()
+            .any(|command| command == CMD_PREVIEW_PATCH));
         assert!(vscode.settings.completion.fm_picker_hierarchy);
 
         for name in [Some("Zed"), Some("Helix"), None] {

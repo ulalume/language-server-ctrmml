@@ -43,7 +43,7 @@ fn build_duration_table(ppqn: u32) -> Vec<DurationEntry> {
         });
 
         // Dotted: base + base/2. Only emit when base/2 is an integer.
-        if base % 2 == 0 {
+        if base.is_multiple_of(2) {
             let dotted = base + base / 2;
             entries.push(DurationEntry {
                 ticks: dotted,
@@ -52,7 +52,7 @@ fn build_duration_table(ppqn: u32) -> Vec<DurationEntry> {
         }
 
         // Double-dotted: base + base/2 + base/4.
-        if base % 4 == 0 {
+        if base.is_multiple_of(4) {
             let ddot = base + base / 2 + base / 4;
             entries.push(DurationEntry {
                 ticks: ddot,
