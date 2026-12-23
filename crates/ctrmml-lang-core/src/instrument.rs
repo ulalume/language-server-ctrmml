@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::doc::Doc;
-use crate::text_scan::{ends_name, indent, leading_number};
+use crate::text_scan::{ends_name, indent, leading_number, strip_keyword, tag_values};
 use crate::track_selector::parse_leading_track_selector;
 
 /// Instrument type of an `@N` definition.
@@ -17,16 +17,20 @@ use crate::track_selector::parse_leading_track_selector;
 #[serde(rename_all = "lowercase")]
 pub enum InstrumentType {
     Fm,
+    /// Two pairs of operators of an FM instrument.
+    #[serde(rename = "2op")]
+    TwoOp,
     Psg,
     Pcm,
 }
 
 impl InstrumentType {
-    pub const ALL: [Self; 3] = [Self::Fm, Self::Psg, Self::Pcm];
+    pub const ALL: [Self; 4] = [Self::Fm, Self::TwoOp, Self::Psg, Self::Pcm];
 
     pub const fn keyword(self) -> &'static str {
         match self {
             Self::Fm => "fm",
+            Self::TwoOp => "2op",
             Self::Psg => "psg",
             Self::Pcm => "pcm",
         }
@@ -200,22 +204,56 @@ pub fn extract_instrument_block(
     })
 }
 
-/// A song for the platform of `text` that plays `block` on `channel`.
+/// A song with the platform of `text` that plays `block` on `channel`. A
+/// `2op` block brings the instruments it is made from.
 pub fn build_preview_mml(text: &str, block: &ExtractedBlock, channel: &str) -> String {
-    let platform = text
+    let doc = Doc::new(text);
+    // The last one that ctrmml knows counts.
+    let mut platform: Vec<&str> = text
         .lines()
-        .find_map(|line| line.trim_start().strip_prefix("#platform"))
-        .and_then(|value| value.split_whitespace().next())
-        .unwrap_or("megadrive");
+        .filter(|line| strip_keyword(line, "#platform").is_some_and(ends_name))
+        .collect();
+    if platform.is_empty() {
+        platform.push("#platform megadrive");
+    }
+    let mut parts = vec![block.mml_text.clone()];
+    let mut line = block.start_line;
+    while let Some(source) = two_op_source(&doc, line) {
+        parts.push(definition_text(&doc, source));
+        line = source;
+    }
+    parts.push(platform.join("\n"));
+    parts.reverse();
     let notes = match block.instrument_type {
         // A note-off stops the sample, so hold the note long enough for it to play out.
         InstrumentType::Pcm => "o4 l1 c^1^1^1",
         _ => "o4 l8 c r d r e r f r g r a r b r >c r",
     };
     format!(
-        "#platform {platform}\n\n{}\n\n{channel} @{} {notes}\n",
-        block.mml_text, block.instrument_number
+        "{}\n\n{channel} @{} {notes}\n",
+        parts.join("\n\n"),
+        block.instrument_number
     )
+}
+
+/// The line of the instrument that a `2op` definition on `line` is made
+/// from. It is above the definition.
+fn two_op_source(doc: &Doc, line: u32) -> Option<u32> {
+    let block = find_block_at(doc, line, InstrumentType::TwoOp)?;
+    let number: u32 = definition_values(doc, block.start_line)
+        .nth(1)?
+        .parse()
+        .ok()?;
+    (0..block.start_line)
+        .find(|&index| parse_at_number(doc.line(index)).is_some_and(|(n, _)| n == number))
+}
+
+/// The words of the definition whose `@N` is on `line`, from its type on.
+fn definition_values<'a>(doc: &'a Doc<'a>, line: u32) -> impl Iterator<Item = String> + 'a {
+    let text = doc.line(line);
+    let number_end = parse_at_number(text).map_or(text.len(), |(_, end)| end);
+    let rest = continuation(doc, line).flat_map(|index| tag_values(doc.line(index)));
+    tag_values(&text[number_end..]).into_iter().chain(rest)
 }
 
 /// Whether `line` starts a definition, a meta command or a track.
@@ -283,13 +321,14 @@ mod tests {
 
     #[test]
     fn blocks_end_before_the_next_section() {
-        use InstrumentType::{Fm, Psg};
+        use InstrumentType::{Fm, Psg, TwoOp};
         for (text, line, ty, expected) in [
             ("@1 fm\n\t1\n\t2\n\nA c", 1, Fm, Some((0, 2))),
             ("@1 FM\n\t1", 0, Fm, Some((0, 1))),
             ("@2\n; c\n fm\n\t1\n\nA c", 3, Fm, Some((0, 3))),
             ("@9 psg\n\t15>10:5\n\t1", 2, Fm, None),
             ("@9 psg\n\t15>10:5\n\nA c", 1, Psg, Some((0, 1))),
+            ("@2 2OP 1\n 1 1 1 1 0", 1, TwoOp, Some((0, 1))),
             ("A c\n\t1", 1, Fm, None),
             ("@1 fmt\n\t1", 1, Fm, None),
             ("@1 fm\n\t1\n\n\n; c\n\n\t2", 3, Fm, Some((0, 6))),
@@ -318,5 +357,30 @@ mod tests {
             preview("@4 pcm \"snare.wav\"\n", 0, InstrumentType::Pcm, "F"),
             "#platform megadrive\n\n@4 pcm \"snare.wav\"\n\nF @4 o4 l1 c^1^1^1\n"
         );
+    }
+
+    #[test]
+    fn previews_keep_every_platform_line() {
+        let text = "#platform megadrive\n  #platform x\n#platforms\n@1 psg 15\n#PLATFORM MDSDRV\n";
+        let song = preview(text, 3, InstrumentType::Psg, "G");
+        assert!(
+            song.starts_with("#platform megadrive\n#PLATFORM MDSDRV\n\n@1 psg 15\n\nG @1 "),
+            "{song}"
+        );
+    }
+
+    #[test]
+    fn previews_of_2op_bring_the_instruments_it_is_made_from() {
+        let text = "@1 fm\n 4 0\n@1 psg\n@5 2op 1 1 1 1 1 0\n@6\n 2op ; x\n 5,2,2,2,2,0\n";
+        let song = preview(text, 4, InstrumentType::TwoOp, "A");
+        assert!(
+            song.starts_with(
+                "#platform megadrive\n\n@1 fm\n 4 0\n\n@5 2op 1 1 1 1 1 0\n\n\
+                 @6\n 2op ; x\n 5,2,2,2,2,0\n\nA @6 "
+            ),
+            "{song}"
+        );
+        let song = preview("@2 2op 1 1 1 1 1 0\n@1 fm\n", 0, InstrumentType::TwoOp, "A");
+        assert!(!song.contains("@1 fm"), "{song}");
     }
 }

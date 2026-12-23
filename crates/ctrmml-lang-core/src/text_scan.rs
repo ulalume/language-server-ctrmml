@@ -79,6 +79,43 @@ pub(crate) fn split_outside_double_quotes(input: &str) -> impl Iterator<Item = &
         .filter(|token| !token.is_empty())
 }
 
+/// The words of a line of a definition: the runs between whitespace and
+/// `,`, and the text in `"..."` with its escapes, up to the comment.
+pub(crate) fn tag_values(line: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut word = String::new();
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '"' && ch != ';' && ch != ',' && !ch.is_whitespace() {
+            word.push(ch);
+            continue;
+        }
+        if !word.is_empty() {
+            values.push(std::mem::take(&mut word));
+        }
+        if ch == ';' {
+            return values;
+        }
+        if ch == '"' {
+            while let Some(ch) = chars.next().filter(|ch| *ch != '"') {
+                word.extend(match ch {
+                    '\\' => chars.next().map(|ch| match ch {
+                        'n' => '\n',
+                        't' => '\t',
+                        _ => ch,
+                    }),
+                    _ => Some(ch),
+                });
+            }
+            values.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        values.push(word);
+    }
+    values
+}
+
 /// The columns of the pair of `quote` bytes around `col`. Quotes pair up
 /// from the start of the line.
 pub(crate) fn quote_bounds(line: &str, col: usize, quote: char) -> Option<(usize, usize)> {
@@ -178,6 +215,14 @@ mod tests {
             ["@1", "pcm", "\"drums and bass.wav\"", "rate=8000"]
         );
         assert_eq!(split("@1 \"ドラム kick"), ["@1", "\"ドラム kick"]);
+    }
+
+    #[test]
+    fn tag_values_end_at_the_comment() {
+        let line = r#" pcm,"a;\"b\n.wav"  rate=1;x"#;
+        assert_eq!(tag_values(line), ["pcm", "a;\"b\n.wav", "rate=1"]);
+        assert_eq!(tag_values("\"open a"), ["open a"]);
+        assert!(tag_values(" ; c").is_empty());
     }
 
     #[test]
