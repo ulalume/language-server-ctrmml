@@ -96,6 +96,11 @@ pub fn build_preview_mml(
     Ok(core::build_preview_mml(text, &arg(block)?, channel))
 }
 
+#[wasm_bindgen(js_name = pcmPaths, unchecked_return_type = "string[]")]
+pub fn pcm_paths(text: &str) -> Js {
+    out(&core::pcm_paths(text))
+}
+
 #[wasm_bindgen(js_name = previewNoteAt, unchecked_return_type = "PreviewNoteHit | null")]
 pub fn preview_note_at(text: &str, line: u32, character: u32, typed: &str) -> Js {
     out(&typed

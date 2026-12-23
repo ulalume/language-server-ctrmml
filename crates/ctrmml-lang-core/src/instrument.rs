@@ -248,6 +248,19 @@ fn two_op_source(doc: &Doc, line: u32) -> Option<u32> {
         .find(|&index| parse_at_number(doc.line(index)).is_some_and(|(n, _)| n == number))
 }
 
+/// The files of the `pcm` instruments as written, each once.
+pub fn pcm_paths(text: &str) -> Vec<String> {
+    let doc = Doc::new(text);
+    let mut paths = Vec::new();
+    for line in 0..doc.line_count() {
+        if instrument_header_at(&doc, line).is_some_and(|header| header.is("pcm")) {
+            let path = definition_values(&doc, line).nth(1);
+            paths.extend(path.filter(|path| !paths.contains(path)));
+        }
+    }
+    paths
+}
+
 /// The words of the definition whose `@N` is on `line`, from its type on.
 fn definition_values<'a>(doc: &'a Doc<'a>, line: u32) -> impl Iterator<Item = String> + 'a {
     let text = doc.line(line);
@@ -382,5 +395,23 @@ mod tests {
         );
         let song = preview("@2 2op 1 1 1 1 1 0\n@1 fm\n", 0, InstrumentType::TwoOp, "A");
         assert!(!song.contains("@1 fm"), "{song}");
+    }
+
+    #[test]
+    fn pcm_paths_are_the_first_values_after_the_type() {
+        let text = concat!(
+            "@1 pcm \"a b.wav\" rate=8000 ; \"no.wav\"\n",
+            "@2 PCM c.wav,offset=1\n",
+            "@3 ; no.wav\n",
+            "\n",
+            " pcm ; no.wav\n",
+            " \"ドラム/d\\\\e.wav\"\n",
+            "@4 pcm c.wav\n",
+            "@5 pcm\n",
+            "; @6 pcm no.wav\n",
+            "@7 psg 15\n",
+            "  @8 pcm no.wav\n",
+        );
+        assert_eq!(pcm_paths(text), ["a b.wav", "c.wav", "ドラム/d\\e.wav"]);
     }
 }
