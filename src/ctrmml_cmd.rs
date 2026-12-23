@@ -77,7 +77,8 @@ pub(crate) fn expect_success(output: &Output, subcommand: &str) -> Result<(), St
     if output.status.success() {
         return Ok(());
     }
-    Err(output_message(output).unwrap_or_else(|| format!("{CTRMML_CMD_NAME} {subcommand} failed")))
+    Err(output_message(output)
+        .unwrap_or_else(|| format!("{CTRMML_CMD_NAME} {subcommand} failed: {}", output.status)))
 }
 
 /// The pinned release from the cache, downloading it first if needed. A

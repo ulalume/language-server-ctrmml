@@ -4,7 +4,7 @@ use std::time::Duration;
 use tower_lsp::lsp_types::{Diagnostic, MessageType};
 
 use crate::backend::Backend;
-use crate::ctrmml_cmd::{output_message, run_ctrmml_cmd};
+use crate::ctrmml_cmd::{expect_success, output_message, run_ctrmml_cmd};
 use crate::diagnostics::{check_diagnostics, document_error};
 use crate::utils::{is_mml_uri, uri_to_path};
 
@@ -73,7 +73,9 @@ impl Backend {
 fn output_diagnostics(text: &str, output: &Output) -> Vec<Diagnostic> {
     match serde_json::from_str(&String::from_utf8_lossy(&output.stdout)) {
         Ok(report) => check_diagnostics(text, &report),
-        Err(_) => output_message(output)
+        Err(_) => expect_success(output, "check")
+            .err()
+            .or_else(|| output_message(output))
             .map(|message| document_error("ctrmml-check", message))
             .into_iter()
             .collect(),
@@ -82,6 +84,10 @@ fn output_diagnostics(text: &str, output: &Output) -> Vec<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
     use std::process::ExitStatus;
 
     use tower_lsp::lsp_types::Position;
@@ -111,6 +117,19 @@ mod tests {
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(diagnostics[0].message, "song.mml:1:3: bad");
         assert_eq!(diagnostics[0].range.start, Position::new(0, 0));
+    }
+
+    #[test]
+    fn a_run_that_dies_without_output_becomes_one_error() {
+        let died = Output {
+            status: ExitStatus::from_raw(11),
+            ..output("", "")
+        };
+        let diagnostics = output_diagnostics("A cd\n", &died);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0]
+            .message
+            .starts_with("ctrmml-cmd check failed: "));
     }
 
     #[test]
