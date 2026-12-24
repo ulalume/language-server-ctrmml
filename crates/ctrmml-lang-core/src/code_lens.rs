@@ -34,6 +34,7 @@ pub struct CodeLens {
 
 /// Icon syntax to use in command titles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub enum IconStyle {
     /// VS Code/Monaco codicon markers such as `$(play)`.
     #[default]
@@ -65,6 +66,7 @@ impl IconStyle {
 /// `{ "code_lens_icons": "codicon" | "text", "code_lens_file_actions":
 /// bool }`, both optional, camelCase accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[serde(default)]
 pub struct CodeLensConfig {
     #[serde(rename = "code_lens_icons", alias = "codeLensIcons")]

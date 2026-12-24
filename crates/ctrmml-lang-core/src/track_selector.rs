@@ -82,10 +82,9 @@ pub(crate) fn continues_track(line: &str) -> bool {
 /// selector's line. Blank and indented lines and comments continue the line
 /// above them.
 pub(crate) fn track_at(doc: &Doc, line: u32) -> Option<(LeadingTrackSelector, u32)> {
-    let continues = |text: &str| text.is_empty() || text.starts_with([' ', '\t', ';']);
     let start = (0..=line)
         .rev()
-        .find(|&index| !continues(doc.line(index)))?;
+        .find(|&index| !continues_track(doc.line(index)))?;
     Some((parse_leading_track_selector(doc.line(start))?, start))
 }
 

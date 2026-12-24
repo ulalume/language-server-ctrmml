@@ -248,6 +248,23 @@ fn two_op_source(doc: &Doc, line: u32) -> Option<u32> {
         .find(|&index| parse_at_number(doc.line(index)).is_some_and(|(n, _)| n == number))
 }
 
+/// The first number from `from` on that no line of `text` defines.
+pub fn free_instrument_number(text: &str, from: u32) -> u32 {
+    let numbers = text.lines().filter_map(parse_at_number);
+    let used: Vec<u32> = numbers.map(|(number, _)| number).collect();
+    (from..)
+        .find(|number| !used.contains(number))
+        .unwrap_or(from)
+}
+
+/// The definition that `definition` starts with as the instrument `number`.
+pub fn renumber_instrument(definition: &str, number: u32) -> String {
+    match parse_at_number(definition) {
+        Some((_, end)) => format!("@{number}{}", &definition[end..]),
+        None => definition.to_string(),
+    }
+}
+
 /// The files of the `pcm` instruments as written, each once.
 pub fn pcm_paths(text: &str) -> Vec<String> {
     let doc = Doc::new(text);
@@ -395,6 +412,25 @@ mod tests {
         );
         let song = preview("@2 2op 1 1 1 1 1 0\n@1 fm\n", 0, InstrumentType::TwoOp, "A");
         assert!(!song.contains("@1 fm"), "{song}");
+    }
+
+    #[test]
+    fn free_numbers_are_those_without_a_definition() {
+        let text = "@20 pcm \"a.wav\"\n@21\r\n@22x fm\n @22 fm\nA @22 c\n@23 psg";
+        for (from, number) in [(1, 1), (20, 22), (22, 22), (23, 24)] {
+            assert_eq!(free_instrument_number(text, from), number);
+        }
+    }
+
+    #[test]
+    fn renumbering_changes_the_first_number() {
+        for (definition, expected) in [
+            ("@1 fm ; @1\n 1\n", "@12 fm ; @1\n 1\n"),
+            ("@1\n fm", "@12\n fm"),
+            ("; @1 fm", "; @1 fm"),
+        ] {
+            assert_eq!(renumber_instrument(definition, 12), expected);
+        }
     }
 
     #[test]

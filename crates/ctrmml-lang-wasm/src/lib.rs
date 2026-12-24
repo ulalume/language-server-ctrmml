@@ -11,6 +11,9 @@ use wasm_bindgen::prelude::*;
 
 type Js = Result<JsValue, JsError>;
 
+#[wasm_bindgen(typescript_custom_section)]
+const PSG_TOKEN: &str = "export type PsgToken = PsgTokenKind & { range: EditRange };";
+
 fn out<T: Serialize>(value: &T) -> Js {
     Ok(value.serialize(&serde_wasm_bindgen::Serializer::json_compatible())?)
 }
@@ -99,6 +102,42 @@ pub fn build_preview_mml(
 #[wasm_bindgen(js_name = pcmPaths, unchecked_return_type = "string[]")]
 pub fn pcm_paths(text: &str) -> Js {
     out(&core::pcm_paths(text))
+}
+
+#[wasm_bindgen(js_name = freeInstrumentNumber)]
+pub fn free_instrument_number(text: &str, from: u32) -> u32 {
+    core::free_instrument_number(text, from)
+}
+
+#[wasm_bindgen(js_name = renumberInstrument)]
+pub fn renumber_instrument(definition: &str, number: u32) -> String {
+    core::renumber_instrument(definition, number)
+}
+
+#[wasm_bindgen(js_name = metaValues, unchecked_return_type = "MetaValue[]")]
+pub fn meta_values(text: &str) -> Js {
+    out(&core::meta_values(text))
+}
+
+#[wasm_bindgen(js_name = setMetaValues, unchecked_return_type = "CoreTextEdit[]")]
+pub fn set_meta_values(
+    text: &str,
+    #[wasm_bindgen(unchecked_param_type = "MetaValue[]")] values: JsValue,
+) -> Js {
+    out(&core::set_meta_values(text, &arg::<Vec<_>>(values)?))
+}
+
+#[wasm_bindgen(js_name = noteSong, unchecked_return_type = "string | null")]
+pub fn note_song(
+    text: &str,
+    line: u32,
+    character: u32,
+    track: u32,
+    instrument: u32,
+    midi: u32,
+) -> Js {
+    let position = Pos { line, character };
+    out(&core::note_song(text, position, track, instrument, midi))
 }
 
 #[wasm_bindgen(js_name = previewNoteAt, unchecked_return_type = "PreviewNoteHit | null")]

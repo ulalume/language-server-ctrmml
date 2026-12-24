@@ -18,6 +18,8 @@ mod hover;
 mod instrument;
 mod key_sig;
 mod lexer;
+mod meta;
+mod note_song;
 mod preview_note;
 mod psg_tokens;
 mod symbols;
@@ -46,9 +48,11 @@ pub use fill_measure::{
 };
 pub use hover::{hover_at, HoverInfo};
 pub use instrument::{
-    build_preview_mml, extract_instrument_block, find_block_at, pcm_paths, ExtractedBlock,
-    InstrumentBlock, InstrumentType,
+    build_preview_mml, extract_instrument_block, find_block_at, free_instrument_number, pcm_paths,
+    renumber_instrument, ExtractedBlock, InstrumentBlock, InstrumentType,
 };
+pub use meta::{meta_values, set_meta_values, MetaValue};
+pub use note_song::note_song;
 pub use preview_note::{cursor_context, preview_note_at, CursorContext, PreviewNoteHit};
 pub use psg_tokens::{psg_tokens, PsgToken, PsgTokenKind};
 pub use symbols::{definition_at, document_symbols, DocumentSymbol, SymbolKind};

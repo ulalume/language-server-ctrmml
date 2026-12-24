@@ -14,7 +14,7 @@ pub struct Pos {
 }
 
 /// A half-open range of a document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub struct EditRange {
     pub start: Pos,

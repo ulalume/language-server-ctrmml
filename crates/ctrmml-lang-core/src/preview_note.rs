@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::doc::{Doc, Pos};
 use crate::lexer::Command;
+use crate::note_song::Voice;
 use crate::track_selector::track_at;
 use crate::tracks::Tracks;
 
@@ -38,10 +39,12 @@ pub struct CursorContext {
 
 /// The note at the cursor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
 pub struct PreviewNoteHit {
     /// MIDI pitch. In drum mode the note is a drum instead.
     pub midi: u8,
+    /// A song that plays the drum. A macro needs a track that calls it.
+    pub drum_song: Option<String>,
     /// UTF-16 columns of the note up to the typed character.
     pub pulse_start: u32,
     pub pulse_end: u32,
@@ -91,22 +94,35 @@ pub fn preview_note_at(
     let is_accidental = matches!(typed, '+' | '-' | '=');
     let start = column.checked_sub(is_accidental as usize)?;
 
-    let mut pitch = None;
+    let mut note = None;
     let mut tracks = Tracks::before(&doc, line, 0);
-    tracks.read(doc.line(line), |token, state| {
+    tracks.read(doc.line(line), |token, tracks| {
         if let Command::Note { letter, accidental } = token.command {
             let is_typed = typed == letter || accidental == Some(typed);
             if token.start == start && is_typed {
-                pitch = Some(state.pitch(letter, accidental));
+                let pitch = tracks.current().pitch(letter, accidental);
+                let end = start + 1 + accidental.is_some() as usize;
+                note = tracks.active().map(|track| (track, pitch, end));
             }
         }
     });
+    let (track, pitch, end) = note?;
+    let context = context_before(&doc, line, start)?;
+    let drum_song = || {
+        let voice = Voice::before(&doc, track, line, start)?;
+        let CursorContext { tempo, length, .. } = context;
+        let release = length.saturating_sub(context.gate);
+        let note = &doc.line(line)[start..end];
+        Some(voice.song(&doc, &format!("t{tempo} l:{length} q{release} {note}")))
+    };
+    let drum_song = context.drum_mode.then(drum_song).flatten();
     let pulse = doc.range(line, start, column + 1);
     Some(PreviewNoteHit {
-        midi: pitch?.clamp(0, 127) as u8,
+        midi: pitch.clamp(0, 127) as u8,
+        drum_song,
         pulse_start: pulse.start.character,
         pulse_end: pulse.end.character,
-        context: context_before(&doc, line, start)?,
+        context,
     })
 }
 
@@ -115,15 +131,18 @@ mod tests {
     use super::*;
 
     /// The preview of the character before `|`.
-    fn preview(marked: &str) -> Option<(u8, u32, u32)> {
+    fn hit(marked: &str) -> Option<PreviewNoteHit> {
         let end = marked.find('|').unwrap();
         let text = marked.replace('|', "");
         let typed = text[..end].chars().next_back().unwrap();
         let line_start = text[..end].rfind('\n').map_or(0, |newline| newline + 1);
         let line = text[..end].matches('\n').count() as u32;
         let column = text[line_start..end].encode_utf16().count() as u32 - 1;
-        let hit = preview_note_at(&text, line, column, typed)?;
-        Some((hit.midi, hit.pulse_start, hit.pulse_end))
+        preview_note_at(&text, line, column, typed)
+    }
+
+    fn preview(marked: &str) -> Option<(u8, u32, u32)> {
+        hit(marked).map(|hit| (hit.midi, hit.pulse_start, hit.pulse_end))
     }
 
     #[test]
@@ -160,10 +179,19 @@ mod tests {
     }
 
     #[test]
-    fn a_drum_is_told_by_its_context() {
-        let drum_mode = |text| preview_note_at(text, 0, 6, 'c').unwrap().context.drum_mode;
-        assert!(drum_mode("A D32 c"));
-        assert!(!drum_mode("A D0  c"));
+    fn a_drum_has_a_song() {
+        let song = |marked| hit(marked).unwrap().drum_song;
+        assert_eq!(
+            song("*32 @1 o4c\nA l8 D32 t90 Q4 c|+4 d").unwrap(),
+            "*32 @1 o4c\nA D32 t90 l:12 q6 c+ r1"
+        );
+        assert_eq!(
+            song("*40 D32 c|\nB v9 *40").unwrap(),
+            "*40 D32 c\nB v9 D32 t120 l:24 q0 c r1"
+        );
+        for marked in ["A D32 c D0 c|", "*40 D32 c|", "*40 c|\nB D32 *40"] {
+            assert_eq!(song(marked), None, "{marked}");
+        }
     }
 
     #[test]
