@@ -22,7 +22,6 @@ pub enum PsgTokenKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub struct PsgToken {
     #[serde(flatten)]
     pub kind: PsgTokenKind,

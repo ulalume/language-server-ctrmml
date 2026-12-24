@@ -46,10 +46,11 @@ pub fn transpose_selection(
             out.settle();
         }
 
-        tracks.read(line, |token, state| {
+        tracks.read(line, |token, tracks| {
             if token.start < copied || token.start >= end {
                 return;
             }
+            let state = tracks.current();
             out.text += &line[copied..token.start];
             copied = token.start;
             let position = out.text.len();

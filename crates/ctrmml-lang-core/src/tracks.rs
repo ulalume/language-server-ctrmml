@@ -119,14 +119,19 @@ pub(crate) struct Tracks {
 }
 
 impl Tracks {
-    /// The state before byte column `column` of line `line`.
-    pub(crate) fn before(doc: &Doc, line: u32, column: usize) -> Self {
-        let mut tracks = Self {
+    /// The state before the first line.
+    pub(crate) fn new() -> Self {
+        Self {
             states: BTreeMap::new(),
             selected: Vec::new(),
             branch: None,
             tempo: 120,
-        };
+        }
+    }
+
+    /// The state before byte column `column` of line `line`.
+    pub(crate) fn before(doc: &Doc, line: u32, column: usize) -> Self {
+        let mut tracks = Self::new();
         for index in 0..line {
             tracks.read(doc.line(index), |_, _| {});
         }
@@ -135,8 +140,8 @@ impl Tracks {
     }
 
     /// Reads the next line. `visit` gets each command and the state before
-    /// it, of the track whose branch it is in or else of the first track.
-    pub(crate) fn read(&mut self, line: &str, mut visit: impl FnMut(&Token, &TrackState)) {
+    /// it.
+    pub(crate) fn read<'a>(&mut self, line: &'a str, mut visit: impl FnMut(&Token<'a>, &Self)) {
         self.branch = None;
         let start = match parse_leading_track_selector(line) {
             Some(selector) => {
@@ -153,7 +158,7 @@ impl Tracks {
             return;
         }
         for token in Lexer::new(line, start) {
-            visit(&token, &self.current());
+            visit(&token, self);
             match token.command {
                 Command::Open => self.branch = Some(0),
                 Command::NextBranch => self.branch = self.branch.map(|branch| branch + 1),
@@ -171,12 +176,25 @@ impl Tracks {
         }
     }
 
-    /// The state of the track whose branch the position is in, or else of
-    /// the first selected track.
-    pub(crate) fn current(&self) -> TrackState {
+    /// The track whose branch the position is in, or else the first selected
+    /// one.
+    pub(crate) fn active(&self) -> Option<u32> {
         let last = self.selected.len().saturating_sub(1);
-        let track = self.selected.get(self.branch.unwrap_or(0).min(last));
-        track.map(|track| self.state(*track)).unwrap_or_default()
+        let index = self.branch.unwrap_or(0).min(last);
+        self.selected.get(index).copied()
+    }
+
+    /// Whether the position is in no branch or in that of `track`.
+    pub(crate) fn plays(&self, track: u32) -> bool {
+        let index = self.selected.iter().position(|&id| id == track);
+        index.is_some_and(|index| self.branch.is_none_or(|branch| branch == index))
+    }
+
+    /// The state of the active track.
+    pub(crate) fn current(&self) -> TrackState {
+        self.active()
+            .map(|track| self.state(track))
+            .unwrap_or_default()
     }
 
     pub(crate) fn state(&self, track: u32) -> TrackState {

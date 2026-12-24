@@ -105,9 +105,7 @@ impl<'a> Lexer<'a> {
                 let length = blanks + 1 + content.len() + end.is_some() as usize;
                 (Command::KeySig(content), length)
             }
-            '_' | 'k' if argument.starts_with('_') => {
-                with_number(blanks + 1, |_, _| Command::Other)
-            }
+            '_' | 'k' if argument.starts_with('_') => with_number(blanks + 1, Command::Number),
             '\'' => {
                 let end = after.find('\'');
                 let content = &after[..end.unwrap_or(after.len())];

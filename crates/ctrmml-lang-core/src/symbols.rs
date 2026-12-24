@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::doc::{Doc, EditRange, Pos};
 use crate::instrument::{definition_end, instrument_header_at, instrument_name};
+use crate::meta::split_meta_line;
 use crate::text_scan::{digits_len, ends_name, is_in_comment, strip_keyword, token_at};
 use crate::track_selector::parse_leading_track_selector;
 
@@ -85,9 +86,7 @@ pub fn document_symbols(text: &str) -> Vec<DocumentSymbol> {
                 let detail = selector.channel_names();
                 return Some(symbol(SymbolKind::Track, selector.end, detail));
             }
-            if line.starts_with('#') {
-                let end = line.find(char::is_whitespace).unwrap_or(line.len());
-                let value = line[end..].trim();
+            if let Some((end, value)) = split_meta_line(line) {
                 let detail = (!value.is_empty()).then(|| value.to_string());
                 return Some(symbol(SymbolKind::Meta, end, detail));
             }
