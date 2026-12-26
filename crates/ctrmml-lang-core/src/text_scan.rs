@@ -79,41 +79,55 @@ pub(crate) fn split_outside_double_quotes(input: &str) -> impl Iterator<Item = &
         .filter(|token| !token.is_empty())
 }
 
+/// A word of a definition and the byte offsets of what is written for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Word {
+    pub(crate) text: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
 /// The words of a line of a definition: the runs between whitespace and
-/// `,`, and the text in `"..."` with its escapes, up to the comment.
-pub(crate) fn tag_values(line: &str) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut word = String::new();
-    let mut chars = line.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '"' && ch != ';' && ch != ',' && !ch.is_whitespace() {
-            word.push(ch);
-            continue;
-        }
-        if !word.is_empty() {
-            values.push(std::mem::take(&mut word));
-        }
-        if ch == ';' {
-            return values;
-        }
-        if ch == '"' {
-            while let Some(ch) = chars.next().filter(|ch| *ch != '"') {
-                word.extend(match ch {
-                    '\\' => chars.next().map(|ch| match ch {
-                        'n' => '\n',
-                        't' => '\t',
-                        _ => ch,
-                    }),
-                    _ => Some(ch),
-                });
-            }
-            values.push(std::mem::take(&mut word));
-        }
+/// `,`, and the text in `"..."` with its escapes, up to the comment. The
+/// line is at byte `offset` of its text.
+pub(crate) fn tag_words(line: &str, offset: usize) -> Vec<Word> {
+    let mut words = Vec::new();
+    let mut rest = line;
+    loop {
+        rest = rest.trim_start_matches(|ch: char| ch == ',' || ch.is_whitespace());
+        let (text, after) = if rest.is_empty() || rest.starts_with(';') {
+            return words;
+        } else if let Some(quoted) = rest.strip_prefix('"') {
+            unquote(quoted)
+        } else {
+            let ends_word = |ch: char| matches!(ch, '"' | ',' | ';') || ch.is_whitespace();
+            let (word, after) = rest.split_at(rest.find(ends_word).unwrap_or(rest.len()));
+            (word.to_string(), after)
+        };
+        words.push(Word {
+            text,
+            start: offset + line.len() - rest.len(),
+            end: offset + line.len() - after.len(),
+        });
+        rest = after;
     }
-    if !word.is_empty() {
-        values.push(word);
+}
+
+/// The text up to the closing quote and what follows the quote.
+fn unquote(quoted: &str) -> (String, &str) {
+    let mut text = String::new();
+    let mut chars = quoted.chars();
+    while let Some(ch) = chars.next().filter(|ch| *ch != '"') {
+        text.extend(match ch {
+            '\\' => chars.next().map(|ch| match ch {
+                'n' => '\n',
+                't' => '\t',
+                _ => ch,
+            }),
+            _ => Some(ch),
+        });
     }
-    values
+    (text, chars.as_str())
 }
 
 /// The columns of the pair of `quote` bytes around `col`. Quotes pair up
@@ -161,6 +175,13 @@ pub(crate) fn digits_len(text: &str) -> usize {
 pub(crate) fn leading_number(text: &str) -> Option<(u32, usize)> {
     let digits = digits_len(text);
     Some((text[..digits].parse().ok()?, digits))
+}
+
+/// The number `text` starts with, which may have a sign.
+pub(crate) fn leading_integer(text: &str) -> Option<i32> {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let end = text.len() - unsigned.len() + digits_len(unsigned);
+    text[..end].parse().ok()
 }
 
 #[cfg(test)]
@@ -218,11 +239,34 @@ mod tests {
     }
 
     #[test]
-    fn tag_values_end_at_the_comment() {
-        let line = r#" pcm,"a;\"b\n.wav"  rate=1;x"#;
-        assert_eq!(tag_values(line), ["pcm", "a;\"b\n.wav", "rate=1"]);
-        assert_eq!(tag_values("\"open a"), ["open a"]);
-        assert!(tag_values(" ; c").is_empty());
+    fn tag_words_end_at_the_comment() {
+        let words = |line| {
+            let words = tag_words(line, 10).into_iter();
+            words
+                .map(|word| (word.text, word.start - 10, word.end - 10))
+                .collect::<Vec<_>>()
+        };
+        let word = |text: &str, start, end| (text.to_string(), start, end);
+        assert_eq!(
+            words(r#" pcm,"ド;\"b\n"x "" rate=1;y"#),
+            [
+                word("pcm", 1, 4),
+                word("ド;\"b\n", 5, 16),
+                word("x", 16, 17),
+                word("", 18, 20),
+                word("rate=1", 21, 27),
+            ]
+        );
+        assert_eq!(words("\"open a"), [word("open a", 0, 7)]);
+        assert!(words(" ; c").is_empty());
+    }
+
+    #[test]
+    fn integers_end_at_the_first_other_character() {
+        let cases = [("12", Some(12)), ("-4x", Some(-4)), ("+1", Some(1))];
+        for (text, expected) in cases.into_iter().chain([("-", None), ("x1", None)]) {
+            assert_eq!(leading_integer(text), expected, "{text}");
+        }
     }
 
     #[test]

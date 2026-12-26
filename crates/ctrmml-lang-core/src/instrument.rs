@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::doc::Doc;
-use crate::text_scan::{ends_name, indent, leading_number, strip_keyword, tag_values};
+use crate::text_scan::{ends_name, indent, leading_number, strip_keyword, tag_words, Word};
 use crate::track_selector::parse_leading_track_selector;
 
 /// Instrument type of an `@N` definition.
@@ -72,14 +72,26 @@ impl InstrumentHeader<'_> {
 }
 
 /// The lines of an instrument definition, both inclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstrumentBlock {
     /// The line of the `@N` header.
     pub start_line: u32,
     /// The last line that is neither blank nor a comment.
     pub end_line: u32,
     pub instrument_number: u32,
+}
+
+/// An instrument that a text defines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
+pub struct Instrument {
+    pub instrument_number: u32,
+    pub instrument_type: InstrumentType,
+    /// The comment on the `@N` line, or the file of a `pcm` instrument.
+    pub name: String,
+    pub start_line: u32,
+    /// The last line that is neither blank nor a comment.
+    pub end_line: u32,
 }
 
 /// The text of an instrument definition.
@@ -179,6 +191,27 @@ pub fn find_block_at(doc: &Doc, line: u32, ty: InstrumentType) -> Option<Instrum
     })
 }
 
+/// The instruments of `text` in its order.
+pub fn instruments(text: &str) -> Vec<Instrument> {
+    let doc = Doc::new(text);
+    (0..doc.line_count())
+        .filter_map(|line| {
+            let header = instrument_header_at(&doc, line)?;
+            let instrument_type = header.instrument_type()?;
+            let is_pcm = instrument_type == InstrumentType::Pcm;
+            let file = definition_words(&doc, line).nth(1).filter(|_| is_pcm);
+            let comment = || instrument_name(doc.line(line)).unwrap_or("").to_string();
+            Some(Instrument {
+                instrument_number: header.number,
+                instrument_type,
+                name: file.map_or_else(comment, |word| word.text),
+                start_line: line,
+                end_line: definition_end(&doc, line),
+            })
+        })
+        .collect()
+}
+
 /// The text of the definition whose `@N` is on `start_line`.
 fn definition_text(doc: &Doc, start_line: u32) -> String {
     let lines: Vec<&str> = (start_line..=definition_end(doc, start_line))
@@ -240,8 +273,9 @@ pub fn build_preview_mml(text: &str, block: &ExtractedBlock, channel: &str) -> S
 /// from. It is above the definition.
 fn two_op_source(doc: &Doc, line: u32) -> Option<u32> {
     let block = find_block_at(doc, line, InstrumentType::TwoOp)?;
-    let number: u32 = definition_values(doc, block.start_line)
+    let number: u32 = definition_words(doc, block.start_line)
         .nth(1)?
+        .text
         .parse()
         .ok()?;
     (0..block.start_line)
@@ -271,19 +305,29 @@ pub fn pcm_paths(text: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for line in 0..doc.line_count() {
         if instrument_header_at(&doc, line).is_some_and(|header| header.is("pcm")) {
-            let path = definition_values(&doc, line).nth(1);
+            let path = definition_words(&doc, line).nth(1).map(|word| word.text);
             paths.extend(path.filter(|path| !paths.contains(path)));
         }
     }
     paths
 }
 
+/// The words of the definition of type `ty` that `text` starts with, from
+/// its type on.
+pub(crate) fn words_from_type(text: &str, ty: InstrumentType) -> Option<Vec<Word>> {
+    let doc = Doc::new(text);
+    let header = instrument_header_at(&doc, 0)?;
+    (header.instrument_type() == Some(ty)).then(|| definition_words(&doc, 0).collect())
+}
+
 /// The words of the definition whose `@N` is on `line`, from its type on.
-fn definition_values<'a>(doc: &'a Doc<'a>, line: u32) -> impl Iterator<Item = String> + 'a {
+fn definition_words<'a>(doc: &'a Doc<'a>, line: u32) -> impl Iterator<Item = Word> + 'a {
     let text = doc.line(line);
     let number_end = parse_at_number(text).map_or(text.len(), |(_, end)| end);
-    let rest = continuation(doc, line).flat_map(|index| tag_values(doc.line(index)));
-    tag_values(&text[number_end..]).into_iter().chain(rest)
+    let words = tag_words(&text[number_end..], doc.offset(line, number_end));
+    let rest =
+        continuation(doc, line).flat_map(|index| tag_words(doc.line(index), doc.offset(index, 0)));
+    words.into_iter().chain(rest)
 }
 
 /// Whether `line` starts a definition, a meta command or a track.
@@ -412,6 +456,39 @@ mod tests {
         );
         let song = preview("@2 2op 1 1 1 1 1 0\n@1 fm\n", 0, InstrumentType::TwoOp, "A");
         assert!(!song.contains("@1 fm"), "{song}");
+    }
+
+    #[test]
+    fn instruments_have_a_name_and_their_lines() {
+        let text = concat!(
+            "#title x\n",
+            "@1 fm ; Bass\n 4 0 ; 5\n\n",
+            "@2 ; Kick\r\n PCM \"a/kick.wav\"\r\n",
+            "@3 pcm ; Snare\n",
+            "@4 psg 15\n",
+            "@5 fmt\n@6\n@M1 0\nA @1 c\n",
+            "@1 2op 1 1 1 1 1 0 ;\n",
+        );
+        let found: Vec<String> = instruments(text)
+            .iter()
+            .map(|it| {
+                let (number, ty) = (it.instrument_number, it.instrument_type.keyword());
+                format!(
+                    "@{number} {ty} {:?} {}-{}",
+                    it.name, it.start_line, it.end_line
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                r#"@1 fm "Bass" 1-2"#,
+                r#"@2 pcm "a/kick.wav" 4-5"#,
+                r#"@3 pcm "Snare" 6-6"#,
+                r#"@4 psg "" 7-7"#,
+                r#"@1 2op "" 12-12"#,
+            ]
+        );
     }
 
     #[test]

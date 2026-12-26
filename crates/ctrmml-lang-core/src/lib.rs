@@ -20,6 +20,7 @@ mod key_sig;
 mod lexer;
 mod meta;
 mod note_song;
+mod pcm;
 mod preview_note;
 mod psg_tokens;
 mod symbols;
@@ -27,6 +28,7 @@ mod text_scan;
 mod track_selector;
 mod tracks;
 pub mod transpose;
+mod two_op;
 
 pub use code_lens::{code_lens, CodeLens, CodeLensConfig, IconStyle};
 pub use completion::{
@@ -48,13 +50,15 @@ pub use fill_measure::{
 };
 pub use hover::{hover_at, HoverInfo};
 pub use instrument::{
-    build_preview_mml, extract_instrument_block, find_block_at, free_instrument_number, pcm_paths,
-    renumber_instrument, ExtractedBlock, InstrumentBlock, InstrumentType,
+    build_preview_mml, extract_instrument_block, free_instrument_number, instruments, pcm_paths,
+    renumber_instrument, ExtractedBlock, Instrument, InstrumentType,
 };
 pub use meta::{meta_values, set_meta_values, MetaValue};
 pub use note_song::note_song;
+pub use pcm::{read_pcm, write_pcm, PcmDefinition};
 pub use preview_note::{cursor_context, preview_note_at, CursorContext, PreviewNoteHit};
 pub use psg_tokens::{psg_tokens, PsgToken, PsgTokenKind};
 pub use symbols::{definition_at, document_symbols, DocumentSymbol, SymbolKind};
 pub use track_selector::{parse_leading_track_selector, LeadingTrackSelector, LeadingTrackSpan};
 pub use transpose::{transpose_selection, Direction};
+pub use two_op::{read_two_op, write_two_op, TwoOpDefinition};
