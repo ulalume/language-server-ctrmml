@@ -55,6 +55,7 @@ impl ClientOptions {
                 code_lens: CodeLensConfig {
                     icon_style: IconStyle::None,
                     include_file_actions: false,
+                    edit: false,
                 },
                 command_code_actions: true,
                 client_commands: Vec::new(),
