@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::doc::{Doc, EditRange};
+use crate::lexer::command_at;
+use crate::text_scan::whitespace_token_at;
 
 /// The JSON report of `ctrmml-cmd check --json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -17,7 +19,7 @@ pub struct CheckReport {
 }
 
 /// One check message: a 1-based line, a 1-based byte column and a byte
-/// length.
+/// length, which is 0 or 1 if only the position is known.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct CheckMessage {
     #[serde(default)]
@@ -51,8 +53,8 @@ pub struct CheckDiagnostic {
 }
 
 /// Errors then warnings of `report`, with UTF-16 ranges in `text`.
-/// Messages with empty text are dropped. A message spans at least one
-/// character.
+/// Messages with empty text are dropped. A message without a length spans the
+/// command or word at its position.
 pub fn check_report_to_diagnostics(text: &str, report: &CheckReport) -> Vec<CheckDiagnostic> {
     let doc = Doc::new(text);
     let errors = report.errors.iter().map(|msg| (msg, Severity::Error));
@@ -60,16 +62,24 @@ pub fn check_report_to_diagnostics(text: &str, report: &CheckReport) -> Vec<Chec
     errors
         .chain(warnings)
         .filter(|(msg, _)| !msg.message.trim().is_empty())
-        .map(|(msg, severity)| {
-            let start = msg.col.saturating_sub(1) as usize;
-            CheckDiagnostic {
-                severity,
-                message: msg.message.clone(),
-                code: (!msg.code.trim().is_empty()).then(|| msg.code.clone()),
-                range: char_range(&doc, msg.line.saturating_sub(1), start, msg.length),
-            }
+        .map(|(msg, severity)| CheckDiagnostic {
+            severity,
+            message: msg.message.clone(),
+            code: (!msg.code.trim().is_empty()).then(|| msg.code.clone()),
+            range: message_range(&doc, msg),
         })
         .collect()
+}
+
+fn message_range(doc: &Doc, msg: &CheckMessage) -> EditRange {
+    let index = msg.line.saturating_sub(1);
+    let start = msg.col.saturating_sub(1) as usize;
+    let command = || command_at(doc, index, start).map(|token| (token.start, token.end));
+    let word = || whitespace_token_at(doc.line(index), start).map(|(_, start, end)| (start, end));
+    match (msg.length <= 1).then(|| command().or_else(word)).flatten() {
+        Some((start, end)) => doc.range(index, start, end),
+        None => char_range(doc, index, start, msg.length),
+    }
 }
 
 /// A sounding event's position: 0-based line and 0-based byte column.
@@ -152,13 +162,41 @@ mod tests {
     }
 
     #[test]
-    fn a_column_inside_a_character_widens_to_the_whole_character() {
+    fn a_position_widens_to_its_command_or_word() {
+        let text = "@1 ; c\nAB o4 c+4.d 'lfo 1' ; e\n  'あ' o\n@2\t; c\n@3 fm 1";
+        for (line, col, length, expected) in [
+            (2, 7, 1, (6, 10)),
+            (2, 8, 0, (6, 10)),
+            (2, 11, 1, (10, 11)),
+            (2, 13, 1, (12, 19)),
+            (2, 7, 2, (6, 8)),
+            (2, 1, 0, (0, 2)),
+            (3, 4, 1, (2, 5)),
+            (3, 9, 0, (6, 7)),
+            (4, 0, 0, (0, 2)),
+            (5, 4, 0, (3, 5)),
+        ] {
+            let report = CheckReport {
+                errors: vec![message(line, col, length)],
+                warnings: Vec::new(),
+            };
+            let (start, end) = expected;
+            assert_eq!(
+                check_report_to_diagnostics(text, &report)[0].range,
+                EditRange::at(line - 1, start, end),
+                "{line}:{col}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_length_inside_a_character_widens_to_the_whole_character() {
         let report = CheckReport {
-            errors: vec![message(1, 4, 1)],
+            errors: vec![message(1, 3, 2)],
             warnings: Vec::new(),
         };
         let diagnostics = check_report_to_diagnostics("A 'あ'", &report);
-        assert_eq!(diagnostics[0].range, EditRange::at(0, 3, 4));
+        assert_eq!(diagnostics[0].range, EditRange::at(0, 2, 4));
     }
 
     #[test]

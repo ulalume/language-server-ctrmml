@@ -9,11 +9,11 @@ use crate::docs::{all_docs, command_entry, find_entry, DocEntry};
 use crate::instrument::{
     definition_around, instrument_header_at, instrument_header_for_keyword_line,
 };
-use crate::lexer::{Command, Lexer};
+use crate::lexer::{command_at, Command};
 use crate::text_scan::{
     digits_len, is_at_number, is_in_comment, quote_bounds, whitespace_token_at,
 };
-use crate::track_selector::{parse_leading_track_selector, track_at};
+use crate::track_selector::parse_leading_track_selector;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify), tsify(missing_as_null))]
@@ -196,15 +196,11 @@ fn at_number_hit(token: &str, start: usize, column: usize) -> Option<Hit> {
 /// The command around or right before `column` of a track line, with its
 /// arguments.
 fn command_hit(doc: &Doc, line: u32, column: usize) -> Option<Hit> {
-    let (selector, track_line) = track_at(doc, line)?;
-    let start = if line == track_line { selector.end } else { 0 };
-    let line = doc.line(line);
-    let (_, _, end) = whitespace_token_at(line, column)?;
-    let column = column.min(end - 1);
-    let token = Lexer::new(line, start).find(|token| token.end > column)?;
-    let command = &line[token.start..token.end];
+    let text = doc.line(line);
+    let (_, _, end) = whitespace_token_at(text, column)?;
+    let token = command_at(doc, line, column.min(end - 1))?;
+    let command = &text[token.start..token.end];
     let key = match token.command {
-        _ if column < token.start => return None,
         Command::Note { .. } => "notes",
         Command::KeySig(_) => "_{",
         _ if command.starts_with("__") => "__",
