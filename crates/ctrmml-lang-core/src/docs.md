@@ -192,9 +192,9 @@ detail: PSG envelope instrument
 
 PSG instruments (envelopes) are defined as a sequence of values. 15 is the maximum volume and 0 is silence.
 
-    @10 psg 15>10
+    @10 psg 15>10 /
 
-Use `>` to slide from one value to another (no space around `>`). Use `:` to set the length of each value in frames. Use `/` to set the sustain position or `|` to set the loop position.
+Use `>` to slide from one value to another (no space around `>`). Use `:` to set the length of each value in frames. Use `/` to set the sustain position or `|` to set the loop position. Without them, the note stops when the envelope ends.
 
     @13 psg 15 14 / 13>0:7
     @14 psg 0>14:7 | 15 10 5 0 5 10

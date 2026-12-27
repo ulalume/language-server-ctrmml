@@ -1,6 +1,8 @@
 //! The commands of one line of track MML, split where ctrmml splits them.
 
+use crate::doc::Doc;
 use crate::text_scan::indent;
+use crate::track_selector::track_at;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Token<'a> {
@@ -143,6 +145,15 @@ impl<'a> Iterator for Lexer<'a> {
             end: self.at,
         })
     }
+}
+
+/// The command at byte `column` of a track line.
+pub(crate) fn command_at<'a>(doc: &Doc<'a>, line: u32, column: usize) -> Option<Token<'a>> {
+    let (selector, track_line) = track_at(doc, line)?;
+    let start = if line == track_line { selector.end } else { 0 };
+    Lexer::new(doc.line(line), start)
+        .find(|token| token.end > column)
+        .filter(|token| token.start <= column)
 }
 
 fn is_blank(ch: char) -> bool {
