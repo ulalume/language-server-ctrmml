@@ -74,7 +74,7 @@ pub struct CodeLensConfig {
     /// Emit Load/Save actions, which require client-side file UI.
     #[serde(rename = "code_lens_file_actions", alias = "codeLensFileActions")]
     pub include_file_actions: bool,
-    /// Emit Edit and one button that plays instead of all of the others.
+    /// Emit Edit and Preview instead of all of the others.
     #[serde(rename = "code_lens_edit", alias = "codeLensEdit")]
     pub edit: bool,
 }
@@ -93,6 +93,7 @@ const EDIT: Button = Button::file("edit", "Edit", "mml.editInstrument");
 const LOAD: Button = Button::file("folder-opened", "Load", "mml.loadPatch");
 const SAVE: Button = Button::file("save", "Save", "mml.savePatch");
 
+#[derive(Clone, Copy)]
 struct Button {
     icon: &'static str,
     label: &'static str,
@@ -140,11 +141,15 @@ fn buttons(ty: InstrumentType) -> &'static [Button] {
 }
 
 /// The buttons of `ty` that `config` asks for.
-fn shown_buttons(ty: InstrumentType, config: CodeLensConfig) -> Vec<&'static Button> {
-    let all = buttons(ty).iter();
-    let mut play = all.clone().filter(|button| button.channel.is_some());
+fn shown_buttons(ty: InstrumentType, config: CodeLensConfig) -> Vec<Button> {
+    let all = buttons(ty).iter().copied();
+    let play = all.clone().filter(|button| button.channel.is_some());
     if config.edit {
-        std::iter::once(&EDIT).chain(play.next()).collect()
+        let preview = play.take(1).map(|button| Button {
+            label: "Preview",
+            ..button
+        });
+        std::iter::once(EDIT).chain(preview).collect()
     } else if config.include_file_actions {
         all.collect()
     } else {
@@ -166,7 +171,7 @@ pub fn code_lens(text: &str, config: CodeLensConfig) -> Vec<CodeLens> {
                             line,
                             title: config.icon_style.title(button.icon, button.label),
                             command_id: Some(button.command.to_string()),
-                            arguments: arguments(&doc, line, &header, ty, button),
+                            arguments: arguments(&doc, line, &header, ty, &button),
                         }),
                 );
             }
@@ -252,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_replaces_all_but_one_button_that_plays() {
+    fn edit_and_preview_replace_the_other_buttons() {
         let text = "@1 fm\n@2 psg 15\n@3 ; x\n pcm \"a.wav\"\n@4 2op 1\nA c";
         for include_file_actions in [true, false] {
             let config = CodeLensConfig {
@@ -264,13 +269,13 @@ mod tests {
                 titles(text, config),
                 [
                     "$(edit) Edit",
-                    "$(play) FM",
+                    "$(play) Preview",
                     "$(edit) Edit",
-                    "$(play) Square",
+                    "$(play) Preview",
                     "$(edit) Edit",
-                    "$(play) pcm",
+                    "$(play) Preview",
                     "$(edit) Edit",
-                    "$(play) 2op",
+                    "$(play) Preview",
                     "FM1",
                 ]
             );
