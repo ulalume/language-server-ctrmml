@@ -3,8 +3,8 @@
 
 use ctrmml_lang_core as core;
 use ctrmml_lang_core::{
-    byte_offset_to_utf16_character as to16, utf16_character_to_byte_offset as to8, Direction, Doc,
-    EditRange, InstrumentType, Pos,
+    byte_offset_to_utf16_character as to16, utf16_character_to_byte_offset as to8, Direction,
+    EditRange, Pos,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use wasm_bindgen::prelude::*;
@@ -82,6 +82,11 @@ pub fn completion_resolve(
         &arg(settings)?,
         arg(data)?,
     ))
+}
+
+#[wasm_bindgen(unchecked_return_type = "Instrument[]")]
+pub fn instruments(text: &str) -> Js {
+    out(&core::instruments(text))
 }
 
 #[wasm_bindgen(js_name = extractInstrumentBlock, unchecked_return_type = "ExtractedBlock | null")]
@@ -178,22 +183,30 @@ pub fn psg_tokens(text: &str) -> Js {
     out(&core::psg_tokens(text))
 }
 
-#[wasm_bindgen(js_name = findFmBlockAt, unchecked_return_type = "InstrumentBlock | null")]
-pub fn find_fm_block_at(text: &str, line: u32) -> Js {
-    out(&core::find_block_at(
-        &Doc::new(text),
-        line,
-        InstrumentType::Fm,
-    ))
+#[wasm_bindgen(js_name = readPcm, unchecked_return_type = "PcmDefinition | null")]
+pub fn read_pcm(definition: &str) -> Js {
+    out(&core::read_pcm(definition))
 }
 
-#[wasm_bindgen(js_name = findPsgBlockAt, unchecked_return_type = "InstrumentBlock | null")]
-pub fn find_psg_block_at(text: &str, line: u32) -> Js {
-    out(&core::find_block_at(
-        &Doc::new(text),
-        line,
-        InstrumentType::Psg,
-    ))
+#[wasm_bindgen(js_name = writePcm)]
+pub fn write_pcm(
+    definition: &str,
+    #[wasm_bindgen(unchecked_param_type = "PcmDefinition")] pcm: JsValue,
+) -> Result<String, JsError> {
+    Ok(core::write_pcm(definition, &arg(pcm)?))
+}
+
+#[wasm_bindgen(js_name = readTwoOp, unchecked_return_type = "TwoOpDefinition | null")]
+pub fn read_two_op(definition: &str) -> Js {
+    out(&core::read_two_op(definition))
+}
+
+#[wasm_bindgen(js_name = writeTwoOp)]
+pub fn write_two_op(
+    definition: &str,
+    #[wasm_bindgen(unchecked_param_type = "TwoOpDefinition")] chord: JsValue,
+) -> Result<String, JsError> {
+    Ok(core::write_two_op(definition, &arg(chord)?))
 }
 
 #[wasm_bindgen(js_name = parseLeadingTrackSelector, unchecked_return_type = "LeadingTrackSelector | null")]

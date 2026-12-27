@@ -1,13 +1,13 @@
 //! Code lenses.
 //!
-//! - Load / Save / Play buttons on `@N fm`, `@N 2op`, `@N psg` and
-//!   `@N pcm` definitions.
+//! - Load / Save / Play buttons, or Edit / Play, on `@N fm`, `@N 2op`,
+//!   `@N psg` and `@N pcm` definitions.
 //! - The channel names (`FM1, FM2`) on every line that starts with a track
 //!   selector; no command.
 //!
 //! Button arguments, all strings, after the line and the type keyword:
 //!
-//! - Load: `number, keyword_line, keyword_end`
+//! - Load, Edit: `number, keyword_line, keyword_end`
 //! - Save: `number, keyword_line, keyword_end, name`
 //! - Preview: `channel, number, keyword_line, keyword_end`
 //!
@@ -64,7 +64,7 @@ impl IconStyle {
 
 /// Consumer-specific code-lens rendering and command options. As JSON:
 /// `{ "code_lens_icons": "codicon" | "text", "code_lens_file_actions":
-/// bool }`, both optional, camelCase accepted.
+/// bool, "code_lens_edit": bool }`, all optional, camelCase accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 #[serde(default)]
@@ -74,6 +74,9 @@ pub struct CodeLensConfig {
     /// Emit Load/Save actions, which require client-side file UI.
     #[serde(rename = "code_lens_file_actions", alias = "codeLensFileActions")]
     pub include_file_actions: bool,
+    /// Emit Edit and one button that plays instead of all of the others.
+    #[serde(rename = "code_lens_edit", alias = "codeLensEdit")]
+    pub edit: bool,
 }
 
 impl Default for CodeLensConfig {
@@ -81,10 +84,12 @@ impl Default for CodeLensConfig {
         Self {
             icon_style: IconStyle::VsCode,
             include_file_actions: true,
+            edit: false,
         }
     }
 }
 
+const EDIT: Button = Button::file("edit", "Edit", "mml.editInstrument");
 const LOAD: Button = Button::file("folder-opened", "Load", "mml.loadPatch");
 const SAVE: Button = Button::file("save", "Save", "mml.savePatch");
 
@@ -134,6 +139,19 @@ fn buttons(ty: InstrumentType) -> &'static [Button] {
     }
 }
 
+/// The buttons of `ty` that `config` asks for.
+fn shown_buttons(ty: InstrumentType, config: CodeLensConfig) -> Vec<&'static Button> {
+    let all = buttons(ty).iter();
+    let mut play = all.clone().filter(|button| button.channel.is_some());
+    if config.edit {
+        std::iter::once(&EDIT).chain(play.next()).collect()
+    } else if config.include_file_actions {
+        all.collect()
+    } else {
+        play.collect()
+    }
+}
+
 /// The code lenses of `text`.
 pub fn code_lens(text: &str, config: CodeLensConfig) -> Vec<CodeLens> {
     let doc = Doc::new(text);
@@ -142,9 +160,8 @@ pub fn code_lens(text: &str, config: CodeLensConfig) -> Vec<CodeLens> {
         if let Some(header) = instrument_header_at(&doc, line) {
             if let Some(ty) = header.instrument_type() {
                 out.extend(
-                    buttons(ty)
-                        .iter()
-                        .filter(|button| button.channel.is_some() || config.include_file_actions)
+                    shown_buttons(ty, config)
+                        .into_iter()
                         .map(|button| CodeLens {
                             line,
                             title: config.icon_style.title(button.icon, button.label),
@@ -222,6 +239,7 @@ mod tests {
         let config = |icon_style, include_file_actions| CodeLensConfig {
             icon_style,
             include_file_actions,
+            edit: false,
         };
         assert_eq!(
             titles("@1 fm\n", config(IconStyle::None, true)),
@@ -231,6 +249,35 @@ mod tests {
             titles("@1 fm\n@2 pcm\n", config(IconStyle::VsCode, false)),
             ["$(play) FM", "$(play) pcm"]
         );
+    }
+
+    #[test]
+    fn edit_replaces_all_but_one_button_that_plays() {
+        let text = "@1 fm\n@2 psg 15\n@3 ; x\n pcm \"a.wav\"\n@4 2op 1\nA c";
+        for include_file_actions in [true, false] {
+            let config = CodeLensConfig {
+                include_file_actions,
+                edit: true,
+                ..CodeLensConfig::default()
+            };
+            assert_eq!(
+                titles(text, config),
+                [
+                    "$(edit) Edit",
+                    "$(play) FM",
+                    "$(edit) Edit",
+                    "$(play) Square",
+                    "$(edit) Edit",
+                    "$(play) pcm",
+                    "$(edit) Edit",
+                    "$(play) 2op",
+                    "FM1",
+                ]
+            );
+            let edit = &code_lens(text, config)[4];
+            assert_eq!(edit.command_id.as_deref(), Some("mml.editInstrument"));
+            assert_eq!(edit.arguments, ["2", "pcm", "3", "3", "4"]);
+        }
     }
 
     #[test]

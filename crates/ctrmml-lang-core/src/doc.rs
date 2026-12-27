@@ -78,6 +78,11 @@ impl<'a> Doc<'a> {
         utf16_character_to_byte_offset(self.line(pos.line), pos.character)
     }
 
+    /// The byte offset in the text of `column` of line `index`, which exists.
+    pub(crate) fn offset(&self, index: u32, column: usize) -> usize {
+        self.line(index).as_ptr() as usize - self.line(0).as_ptr() as usize + column
+    }
+
     /// The byte columns `start..end` of line `index`.
     pub fn range(&self, index: u32, start: usize, end: usize) -> EditRange {
         EditRange::in_line(self.line(index), index, start, end)
