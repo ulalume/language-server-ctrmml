@@ -36,7 +36,7 @@ cargo run
 
 ## ctrmml-cmd
 
-Checks, playback, exports, linking and the tick at the cursor come from [ctrmml-cmd](https://github.com/ulalume/ctrmml-cmd). The server uses the first of:
+Checks, playback, exports, linking, track data and the tick at the cursor come from [ctrmml-cmd](https://github.com/ulalume/ctrmml-cmd). The server uses the first of:
 
 1. the `command_path` option
 2. the `CTRMML_CMD_PATH` environment variable
@@ -46,3 +46,13 @@ Checks, playback, exports, linking and the tick at the cursor come from [ctrmml-
 ## FM instruments
 
 `@N fm` completes with the patches of the instrument files in the document's directory and the workspace, in every binary format [ym2612_format](https://github.com/ulalume/ym2612_format) reads.
+
+## Commands for views
+
+`workspace/executeCommand` commands that are not advertised. A failure is a `null` result without a message.
+
+| Command | Arguments | Result |
+| --- | --- | --- |
+| `ctrmml.tracks` | `[uri]` | The JSON of `ctrmml-cmd tracks`; `null` if a newer request for the document comes first |
+| `ctrmml.cursorTick` | `[uri, line, character]` | `{"tick", "ppqn"}` at a position |
+| `ctrmml.fmPatches` | `[uri]` | `[{"name", "path", "mml"}]`: the patches that `@N fm` completes with; `name` may be `null` |

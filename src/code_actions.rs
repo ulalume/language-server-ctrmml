@@ -22,8 +22,7 @@ use crate::commands::{
     CMD_QUICKROM_MENU, CMD_STOP,
 };
 use crate::convert::{core_pos, lsp_edit, workspace_edit};
-use crate::ctrmml_cmd::run_ctrmml_cmd;
-use crate::utils::{line_at, uri_to_path};
+use crate::utils::line_at;
 
 impl Backend {
     pub(crate) async fn code_actions(&self, params: CodeActionParams) -> Vec<CodeAction> {
@@ -114,24 +113,11 @@ impl Backend {
             ppqn: u32,
         }
 
-        let cmd_path = self.command_path().await.ok()?;
-        let path = uri_to_path(uri.as_str());
         let line = line_at(text, position.line);
-        let column = utf16_character_to_byte_offset(line, position.character);
-        let output = run_ctrmml_cmd(&cmd_path, "find-cursor-tick", Some(text), |cmd| {
-            cmd.arg("--stdin");
-            if let Some(path) = path {
-                cmd.arg("--path").arg(path);
-            }
-            cmd.args(["--line", &position.line.to_string()]);
-            cmd.args(["--col", &column.to_string()]);
-        })
-        .await
-        .ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let response: Response = serde_json::from_slice(&output.stdout).ok()?;
+        let column = utf16_character_to_byte_offset(line, position.character).to_string();
+        let line = position.line.to_string();
+        let args = ["--line", &line, "--col", &column];
+        let response: Response = self.song_json("find-cursor-tick", uri, text, &args).await?;
         Some(CursorTickData {
             tick: response.cursor_tick,
             ppqn: response.ppqn,

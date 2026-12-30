@@ -10,6 +10,7 @@ mod export;
 mod fm_completion;
 mod link;
 mod playback;
+mod queries;
 mod server;
 mod utils;
 mod workspace_files;

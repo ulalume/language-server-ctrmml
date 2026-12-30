@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde_json::Value;
-use tokio::sync::{Mutex, OnceCell, RwLock};
+use tokio::sync::{oneshot, Mutex, OnceCell, RwLock};
 use tokio::task::AbortHandle;
 use tower_lsp::{lsp_types::Url, Client};
 
@@ -58,6 +58,8 @@ pub(crate) struct Backend {
     pub(crate) checks: Arc<std::sync::Mutex<HashMap<String, AbortHandle>>>,
     /// Why the last check could not run.
     pub(crate) check_failure: Arc<Mutex<Option<String>>>,
+    /// Ends the latest `ctrmml.tracks` of each document when dropped.
+    pub(crate) track_queries: Arc<std::sync::Mutex<HashMap<Url, oneshot::Sender<()>>>>,
     pub(crate) playback: Arc<Mutex<Option<Playback>>>,
     /// Counts requests to play or stop, so only the last one takes effect.
     pub(crate) playback_seq: Arc<AtomicU64>,
@@ -78,6 +80,7 @@ impl Backend {
             fm_patches: Arc::default(),
             checks: Arc::default(),
             check_failure: Arc::default(),
+            track_queries: Arc::default(),
             playback: Arc::default(),
             playback_seq: Arc::default(),
             last_doc: Arc::default(),

@@ -14,7 +14,8 @@ use tempfile::TempDir;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Reports one check error, marks one note while playing, fails to play
-/// `broken.mml` and logs what it is sent.
+/// `broken.mml` and logs what it is sent. The track is as long as the text;
+/// `slow` in the text keeps `tracks` running and `bad` makes it fail.
 const FAKE_CTRMML_CMD: &str = r#"#!/bin/sh
 log="$(dirname "$0")/log"
 echo "$*" >> "$log"
@@ -23,6 +24,12 @@ case "$1" in
     echo '{"errors":[{"message":"bad note","line":1,"col":3,"length":1,"code":"x"}],"warnings":[]}' ;;
   find-cursor-tick) cat > /dev/null
     echo '{"cursor_tick":72,"ppqn":24}' ;;
+  tracks) text="$(cat)"
+    case "$text" in
+      *slow*) echo "tracks runs" >> "$log"; exec sleep 60 ;;
+      *bad*) echo '{"error":"bad note"}'; exit 1 ;;
+    esac
+    echo '{"ppqn":24,"tracks":[{"id":0,"length":'${#text}',"events":[]}]}' ;;
   export) cat > /dev/null
     for out; do :; done
     echo data > "$out" ;;
@@ -105,11 +112,21 @@ impl Server {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.start_request(method, params);
+        self.response(id)
+    }
+
+    /// Sends a request without waiting for its response.
+    fn start_request(&mut self, method: &str, params: Value) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+
+    fn response(&mut self, id: u64) -> Value {
         let response = self.wait(|message| message["id"] == id && message.get("method").is_none());
-        assert!(response.get("error").is_none(), "{method}: {response}");
+        assert!(response.get("error").is_none(), "{response}");
         response["result"].clone()
     }
 
@@ -159,6 +176,16 @@ impl Server {
             }}),
         );
         json!({ "uri": uri })
+    }
+
+    fn change(&mut self, document: &Value, text: &str) {
+        self.notify(
+            "textDocument/didChange",
+            json!({
+                "textDocument": { "uri": document["uri"], "version": 2 },
+                "contentChanges": [{ "text": text }],
+            }),
+        );
     }
 
     fn command(&mut self, command: &str, arguments: Value) -> Value {
@@ -304,6 +331,106 @@ fn commands_report_to_the_user() {
     for field in ["can_read", "can_write", "is_text"] {
         assert!(format[field].is_boolean(), "{field} in {format}");
     }
+}
+
+#[test]
+fn tracks_and_cursor_ticks_are_of_the_open_text() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    let document = server.open("song.mml", "A c\n");
+    let tracks =
+        |length| json!({ "ppqn": 24, "tracks": [{ "id": 0, "length": length, "events": [] }] });
+    let of_song = json!([document["uri"]]);
+    assert_eq!(server.command("ctrmml.tracks", of_song.clone()), tracks(3));
+    server.change(&document, "A 'あ' cd\n");
+    assert_ne!(server.command("ctrmml.tracks", of_song.clone()), tracks(3));
+    let path = server.path("song.mml");
+    let path = path.display();
+    server.wait_log(&format!("tracks --stdin --path {path}"));
+
+    // `あ` is one UTF-16 unit and three bytes.
+    let tick = server.command("ctrmml.cursorTick", json!([document["uri"], 0, 6]));
+    assert_eq!(tick, json!({ "tick": 72, "ppqn": 24 }));
+    server.wait_log(&format!(
+        "find-cursor-tick --stdin --path {path} --line 0 --col 8"
+    ));
+
+    server.change(&document, "A bad\n");
+    assert_eq!(server.command("ctrmml.tracks", of_song), Value::Null);
+    for (command, arguments) in [
+        ("ctrmml.tracks", json!(["not a uri"])),
+        ("ctrmml.tracks", json!([server.uri("missing.mml")])),
+        ("ctrmml.cursorTick", json!([document["uri"]])),
+        ("ctrmml.fmPatches", json!(["not a uri"])),
+    ] {
+        assert_eq!(server.command(command, arguments), Value::Null, "{command}");
+    }
+    server.request("shutdown", Value::Null);
+    let shown = |message: &Value| message["method"] == "window/showMessage";
+    assert!(!server.seen.iter().any(shown), "{:?}", server.seen);
+}
+
+#[test]
+fn newer_tracks_requests_end_the_older_ones() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    let document = server.open("song.mml", "A slow\n");
+    let params = json!({ "command": "ctrmml.tracks", "arguments": [document["uri"]] });
+    let mut older = Vec::new();
+    for _ in 0..6 {
+        older.push(server.start_request("workspace/executeCommand", params.clone()));
+    }
+    server.wait_log("tracks runs");
+
+    let other = server.open("other.mml", "A c\n");
+    let tracks = server.command("ctrmml.tracks", json!([other["uri"]]));
+    assert_eq!(tracks["tracks"][0]["length"], 3);
+    server.change(&document, "A cd\n");
+    let tracks = server.command("ctrmml.tracks", json!([document["uri"]]));
+    assert_eq!(tracks["tracks"][0]["length"], 4);
+    for id in older {
+        assert_eq!(server.response(id), Value::Null);
+    }
+}
+
+#[test]
+fn fm_patches_are_those_of_the_completion() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    let rows = " 0 5\n 25 8 6 3 5 32 0 7 1 0\n 30 16 8 4 3 28 0 5 2 0\n";
+    let rows = format!("{rows} 29 6 7 4 4 34 0 3 5 0\n 30 8 5 3 7 7 0 1 0 0\n");
+    let document = server.open("songs/song.mml", &format!("@1 fm\n{rows}"));
+    std::fs::create_dir(server.path("bank")).expect("create folder");
+    for file in ["piano.dmp", "bank/organ.tfi", "bank/bell.dmp"] {
+        let path = server.path(file);
+        server.command("mml.savePatch", json!([document["uri"], 0, "fm", path]));
+        let message = server.wait(|message| message["method"] == "window/showMessage");
+        assert_eq!(message["params"]["type"], 3, "{message}");
+    }
+
+    let patches = server.command("ctrmml.fmPatches", json!([document["uri"]]));
+    let patches = patches.as_array().expect("patches");
+    let piano = patches.iter().find(|patch| patch["name"] == "piano");
+    let piano = piano.expect("piano").as_object().expect("object");
+    assert_eq!(piano.keys().collect::<Vec<_>>(), ["mml", "name", "path"]);
+    assert_eq!(piano["path"], "../piano.dmp");
+    let mml = piano["mml"].as_str().expect("mml");
+    assert!(mml.starts_with("@1 fm") && mml.contains("OP4"), "{mml}");
+
+    let list = server.request(
+        "textDocument/completion",
+        json!({ "textDocument": document, "position": { "line": 0, "character": 5 } }),
+    );
+    let mut items = list["items"].as_array().expect("items").clone();
+    items.retain(|item| item["label"] != "Default FM template");
+    items.sort_by_key(|item| item["sortText"].to_string());
+    let labels: Vec<_> = items
+        .iter()
+        .filter_map(|item| item["label"].as_str())
+        .collect();
+    let text = |patch: &Value, key| patch[key].as_str().expect("text").to_string();
+    let expected = patches
+        .iter()
+        .map(|patch| format!("{} — {}", text(patch, "path"), text(patch, "name")));
+    assert_eq!(labels, expected.collect::<Vec<_>>());
+    assert_eq!(labels.len(), 3);
 }
 
 #[test]
