@@ -26,6 +26,7 @@ cargo run
 | `code_lens_file_actions` | bool | Load and Save lenses |
 | `command_code_actions` | bool | Play, stop, export, quickrom and mdslink as code actions |
 | `client_commands` | string[] | Commands the client registers itself; not advertised |
+| `playback_notifications` | bool | `ctrmml/playback` notifications |
 | `command_path` | string | The `ctrmml-cmd` to run; an error if it cannot be run |
 | `arpeggio_enabled` | bool | Arpeggio completions |
 | `arpeggio_pattern` | `"up"` \| `"down"` \| `"updown"` \| `"downup"` \| `"alberti"` | Arpeggio order |
@@ -57,3 +58,5 @@ Checks, playback, exports, linking, track data and the tick at the cursor come f
 | `ctrmml.cursorTick` | `[uri, line, character]` | `{"tick", "ppqn"}` at a position |
 | `ctrmml.fmPatches` | `[uri]` | `[{"name", "path", "mml"}]`: the patches that `@N fm` completes with; `name` may be `null` |
 | `ctrmml.setMutes` | `[[chip, mask], ...]` | `null`. Sets the mute masks of chips, as `ctrmml-cmd play` takes them, for the playing song and later ones |
+
+With `playback_notifications` the server sends `ctrmml/playback`: `{"uri", "ticks"}` for each new tick of a played song, not of a patch preview. `ticks` is `null` once the song stops.

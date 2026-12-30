@@ -14,8 +14,9 @@ use tempfile::TempDir;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Reports one check error, marks one note while playing, fails to play
-/// `broken.mml` and logs what it is sent. The track is as long as the text;
-/// `slow` in the text keeps `tracks` running and `bad` makes it fail.
+/// `broken.mml` and logs what it is sent. `ends.mml` ends by itself. The
+/// track is as long as the text; `slow` in the text keeps `tracks` running
+/// and `bad` makes it fail.
 const FAKE_CTRMML_CMD: &str = r#"#!/bin/sh
 log="$(dirname "$0")/log"
 echo "$*" >> "$log"
@@ -36,6 +37,9 @@ case "$1" in
   play)
     case "$*" in *broken*) exec <&-; echo "audio output failed" >&2; exit 1 ;; esac
     echo '{"type":"highlight","ticks":0,"positions":[{"line":0,"col":2}]}'
+    case "$*" in *ends*)
+      echo '{"type":"highlight","ticks":3,"positions":[{"line":0,"col":2}]}'; exit ;;
+    esac
     while read -r line; do echo "stdin $line" >> "$log"; done ;;
 esac
 "#;
@@ -51,10 +55,15 @@ struct Server {
 
 impl Server {
     fn start(client: &str, capabilities: Value) -> (Self, Value) {
+        Self::start_with(client, capabilities, json!({}))
+    }
+
+    fn start_with(client: &str, capabilities: Value, mut options: Value) -> (Self, Value) {
         let dir = tempfile::tempdir().expect("temp dir");
         let command = dir.path().join("ctrmml-cmd");
         std::fs::write(&command, FAKE_CTRMML_CMD).expect("write script");
         std::fs::set_permissions(&command, PermissionsExt::from_mode(0o755)).expect("chmod");
+        options["command_path"] = json!(command);
         let mut child = Command::new(env!("CARGO_BIN_EXE_ctrmml-lsp"))
             .env("HOME", dir.path())
             .stdin(Stdio::piped())
@@ -86,7 +95,7 @@ impl Server {
                 "rootUri": server.uri(""),
                 "clientInfo": { "name": client },
                 "capabilities": capabilities,
-                "initializationOptions": { "command_path": command },
+                "initializationOptions": options,
             }),
         );
         server.notify("initialized", json!({}));
@@ -281,6 +290,46 @@ fn playback_marks_the_document_until_stopped() {
 
     server.command("ctrmml.stop", json!([]));
     server.wait_sources(&["ctrmml-check"]);
+    let ticks = |message: &Value| message["method"] == "ctrmml/playback";
+    assert!(!server.seen.iter().any(ticks), "{:?}", server.seen);
+}
+
+#[test]
+fn playback_notifications_follow_songs_to_their_end() {
+    let options = json!({ "playbackNotifications": true });
+    let (mut server, _) = Server::start_with("Zed", json!({}), options);
+    let [song, other, ends, broken] = ["song", "other", "ends", "broken"].map(|name| {
+        let document = server.open(&format!("{name}.mml"), "@1 fm\nA c\n");
+        document["uri"].clone()
+    });
+    let expect = |server: &mut Server, uri: &Value, ticks: Value| {
+        let message = server.wait(|message| message["method"] == "ctrmml/playback");
+        assert_eq!(message["params"], json!({ "uri": uri, "ticks": ticks }));
+    };
+    // A notification too many would be taken for the next expected one.
+    server.command("ctrmml.play", json!([ends]));
+    expect(&mut server, &ends, json!(0));
+    expect(&mut server, &ends, json!(3));
+    expect(&mut server, &ends, Value::Null);
+    server.command("ctrmml.play", json!([song]));
+    expect(&mut server, &song, json!(0));
+    server.command("ctrmml.play", json!([other]));
+    expect(&mut server, &song, Value::Null);
+    expect(&mut server, &other, json!(0));
+    server.command("mml.previewPatch", json!([song, 0, "fm", "A"]));
+    expect(&mut server, &other, Value::Null);
+    server.wait_log("stdin @1 fm");
+    server.command("ctrmml.play", json!([broken]));
+    expect(&mut server, &broken, Value::Null);
+    server.command("ctrmml.play", json!([song]));
+    expect(&mut server, &song, json!(0));
+    server.command("ctrmml.stop", json!([]));
+    expect(&mut server, &song, Value::Null);
+    server.command("ctrmml.stop", json!([]));
+    server.command("ctrmml.playFromCursor", json!([other, 1, 2]));
+    expect(&mut server, &other, json!(0));
+    server.request("shutdown", Value::Null);
+    expect(&mut server, &other, Value::Null);
 }
 
 #[test]

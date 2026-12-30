@@ -26,6 +26,8 @@ pub(crate) struct ClientOptions {
     /// Commands the client registers itself; the server does not
     /// advertise them.
     pub(crate) client_commands: Vec<String>,
+    /// Send `ctrmml/playback` notifications.
+    pub(crate) playback_notifications: bool,
 }
 
 /// Whether the client name is VS Code's; only consulted for option keys
@@ -49,6 +51,7 @@ impl ClientOptions {
                 client_commands: [CMD_PREVIEW_PATCH, CMD_LOAD_PATCH, CMD_SAVE_PATCH]
                     .map(str::to_string)
                     .to_vec(),
+                playback_notifications: false,
             }
         } else {
             Self {
@@ -59,6 +62,7 @@ impl ClientOptions {
                 },
                 command_code_actions: true,
                 client_commands: Vec::new(),
+                playback_notifications: false,
             }
         }
     }
@@ -101,6 +105,11 @@ pub(crate) fn initialization(options: Option<&Value>, client_name: Option<&str>)
             "command_code_actions",
         );
         set(&mut client.client_commands, options, "client_commands");
+        set(
+            &mut client.playback_notifications,
+            options,
+            "playback_notifications",
+        );
         apply_flat(&mut settings, options);
     }
     Initialization {
@@ -216,6 +225,7 @@ mod tests {
                 "codeLensFileActions": true,
                 "command_code_actions": false,
                 "client_commands": ["mml.previewPatch"],
+                "playbackNotifications": true,
                 "fmPickerHierarchy": true,
             })),
             Some("Zed"),
@@ -223,6 +233,7 @@ mod tests {
         assert_eq!(init.client.code_lens, CodeLensConfig::default());
         assert!(!init.client.command_code_actions);
         assert_eq!(init.client.client_commands, ["mml.previewPatch"]);
+        assert!(init.client.playback_notifications);
         assert!(init.fm_picker_hierarchy_default);
         assert!(init.settings.completion.fm_picker_hierarchy);
     }
@@ -237,6 +248,7 @@ mod tests {
             .client_commands
             .iter()
             .any(|command| command == CMD_PREVIEW_PATCH));
+        assert!(!vscode.client.playback_notifications);
         assert!(vscode.settings.completion.fm_picker_hierarchy);
 
         for name in [Some("Zed"), Some("Helix"), None] {
@@ -245,6 +257,7 @@ mod tests {
             assert!(!other.client.code_lens.include_file_actions);
             assert!(other.client.command_code_actions);
             assert!(other.client.client_commands.is_empty());
+            assert!(!other.client.playback_notifications);
             assert!(!other.settings.completion.fm_picker_hierarchy);
         }
     }

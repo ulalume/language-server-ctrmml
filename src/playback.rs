@@ -3,13 +3,13 @@ use std::process::Stdio;
 use std::sync::atomic::Ordering;
 
 use ctrmml_lang_core::{utf16_character_to_byte_offset, PlaybackPosition};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use tower_lsp::lsp_types::MessageType;
+use tower_lsp::lsp_types::{notification::Notification, MessageType};
 use tower_lsp::Client;
 
 use crate::backend::Backend;
@@ -21,6 +21,8 @@ use crate::utils::{line_at, uri_to_path};
 pub(crate) struct Playback {
     uri: String,
     child: Child,
+    /// Ends the follower, which then reports the end of the song.
+    stop: oneshot::Sender<()>,
     follower: JoinHandle<()>,
     /// Feeds edits of the document to the song. `None` for a preview: its
     /// text and its positions are not the document's.
@@ -34,8 +36,25 @@ pub(crate) type Mutes = BTreeMap<u32, u32>;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum PlaybackMessage {
-    Highlight { positions: Vec<PlaybackPosition> },
-    PlaybackError { message: String },
+    Highlight {
+        ticks: u32,
+        positions: Vec<PlaybackPosition>,
+    },
+    PlaybackError {
+        message: String,
+    },
+}
+
+/// Where a played song is. `ticks` is `None` once it stopped.
+#[derive(Serialize, Deserialize)]
+struct PlaybackTicks {
+    uri: String,
+    ticks: Option<u32>,
+}
+
+impl Notification for PlaybackTicks {
+    type Params = Self;
+    const METHOD: &'static str = "ctrmml/playback";
 }
 
 impl Backend {
@@ -90,11 +109,19 @@ impl Backend {
         });
         let backend = self.clone();
         let followed = uri.clone();
+        let (stop, stopped) = oneshot::channel();
         *slot = Some(Playback {
             uri,
             child,
+            stop,
             follower: tokio::spawn(async move {
-                backend.follow(&followed, live, stdout, stderr).await;
+                tokio::select! {
+                    _ = stopped => {}
+                    () = backend.follow(&followed, live, stdout, stderr) => {}
+                }
+                if live {
+                    backend.notify_ticks(&followed, None).await;
+                }
             }),
             edits: live.then_some(edits),
         });
@@ -110,7 +137,10 @@ impl Backend {
         let mut failed = false;
         while let Ok(Some(line)) = lines.next_line().await {
             match serde_json::from_str(&line) {
-                Ok(PlaybackMessage::Highlight { positions }) => {
+                Ok(PlaybackMessage::Highlight { ticks, positions }) => {
+                    if live {
+                        self.notify_ticks(uri, Some(ticks)).await;
+                    }
                     if live && last_positions.as_ref() != Some(&positions) {
                         let text = self.document_text(uri).await.unwrap_or_default();
                         let marks = playback_marks(&text, &positions);
@@ -138,6 +168,15 @@ impl Backend {
             self.diagnostics.expire_playback_on_check(uri).await;
         } else if live {
             self.diagnostics.set_playback(uri, Vec::new()).await;
+        }
+    }
+
+    async fn notify_ticks(&self, uri: &str, ticks: Option<u32>) {
+        if self.session().init.client.playback_notifications {
+            let uri = uri.to_string();
+            self.client
+                .send_notification::<PlaybackTicks>(PlaybackTicks { uri, ticks })
+                .await;
         }
     }
 
@@ -177,7 +216,7 @@ impl Backend {
             return;
         };
         // Wait for the follower, so it cannot mark notes after the clear.
-        playback.follower.abort();
+        let _ = playback.stop.send(());
         let _ = playback.follower.await;
         let _ = playback.child.kill().await;
         if playback.edits.is_some() {
@@ -293,7 +332,7 @@ mod tests {
         let highlight = r#"{"type":"highlight","ticks":24,"positions":[{"line":0,"col":2}]}"#;
         assert!(matches!(
             serde_json::from_str(highlight),
-            Ok(PlaybackMessage::Highlight { positions }) if positions.len() == 1
+            Ok(PlaybackMessage::Highlight { ticks: 24, positions }) if positions.len() == 1
         ));
         let error = r#"{"type":"playback_error","message":"PCM mixing is unsupported"}"#;
         assert!(matches!(
