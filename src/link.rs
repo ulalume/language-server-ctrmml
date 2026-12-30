@@ -2,7 +2,9 @@
 //! directory, or the inputs listed in `mdslink.json` / `quickrom.json`.
 
 use std::borrow::Cow;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use serde::Deserialize;
 
@@ -137,9 +139,14 @@ impl Backend {
         let name = tool.name();
         let unsaved = self.unsaved(&job.inputs).await;
         if !unsaved.is_empty() {
+            let mut names: Vec<String> = unsaved
+                .iter()
+                .map(|(path, _)| relative_path_display(path, &self.session().roots))
+                .collect();
+            names.sort();
             return Err(format!(
                 "{name} reads saved files; save first: {}",
-                unsaved.join(", ")
+                names.join(", ")
             ));
         }
 
@@ -158,19 +165,48 @@ impl Backend {
         expect_success(&output, name)
     }
 
-    /// The `inputs` open with edits that are not in their files.
-    async fn unsaved(&self, inputs: &[PathBuf]) -> Vec<String> {
-        let inputs: Vec<PathBuf> = inputs.iter().map(|input| canonical(input)).collect();
+    /// What `tool` tells with `--info` of `inputs`, with their unsaved texts.
+    pub(crate) async fn link_info(
+        &self,
+        tool: LinkTool,
+        inputs: &[PathBuf],
+    ) -> Result<Output, String> {
+        let failed = |e| format!("failed to write an unsaved song: {e}");
+        let mut texts = Vec::new();
+        for (path, text) in self.unsaved(inputs).await {
+            let mut file = tempfile::NamedTempFile::new().map_err(failed)?;
+            file.write_all(text.as_bytes()).map_err(failed)?;
+            texts.push((path, file));
+        }
+        let cmd_path = self.command_path().await?;
+        let output = run_ctrmml_cmd(&cmd_path, tool.name(), None, |cmd| {
+            cmd.arg("--info");
+            for (path, file) in &texts {
+                cmd.arg("--text").arg(path).arg(file.path());
+            }
+            cmd.args(inputs);
+        })
+        .await?;
+        expect_success(&output, tool.name())?;
+        Ok(output)
+    }
+
+    /// The `inputs` open with edits that are not in their files, and their
+    /// texts.
+    async fn unsaved(&self, inputs: &[PathBuf]) -> Vec<(PathBuf, String)> {
         let mut unsaved = Vec::new();
         for (uri, document) in self.docs.read().await.iter() {
             let Some(path) = uri_to_path(uri) else {
                 continue;
             };
-            if inputs.contains(&canonical(&path)) && !is_saved(&path, document) {
-                unsaved.push(relative_path_display(&path, &self.session().roots));
+            let path = canonical(&path);
+            let Some(input) = inputs.iter().find(|input| canonical(input) == path) else {
+                continue;
+            };
+            if !is_saved(&path, document) {
+                unsaved.push((input.clone(), document.text.clone()));
             }
         }
-        unsaved.sort();
         unsaved
     }
 }

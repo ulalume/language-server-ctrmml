@@ -32,6 +32,7 @@ case "$1" in
     esac
     echo '{"ppqn":24,"tracks":[{"id":0,"length":'${#text}',"events":[]}]}' ;;
   export|quickrom) text="$(cat)"
+    if [ "$3" = --text ]; then text="$(cat "$5")"; fi
     case "$text$*" in *bad*) echo "bad note" >&2; exit 1 ;; esac
     case "$*" in *--info*) echo "[1/1]"; echo '{"size":'${#text}'}'; exit ;; esac
     if [ "$2" = --out ]; then out="$3"; else for out; do :; done; fi
@@ -590,17 +591,21 @@ fn chosen_songs_are_measured_and_exported() {
     let (mut server, _) = Server::start("Zed", json!({}));
     let open = server.open("open.mml", "A cde\n")["uri"].clone();
     std::fs::write(server.path("closed.mml"), "A c\n").expect("write song");
-    let closed = server.uri("closed.mml");
+    std::fs::write(server.path("bad.mml"), "A c\n").expect("write song");
+    let [closed, bad] = ["closed.mml", "bad.mml"].map(|name| server.uri(name));
     let rom = server.uri("game.bin");
     let mut run = |command: &str, args: Value| server.command(command, args);
 
-    // The text of an open song is sent, a closed one is read by the command.
     let info = run("ctrmml.exportInfo", json!(["vgm", [open]]));
     assert_eq!(info, json!({ "info": { "size": 5 } }));
+    let info = run("ctrmml.exportInfo", json!(["vgm", [closed]]));
+    assert_eq!(info, json!({ "info": { "size": 3 } }));
     let info = run("ctrmml.exportInfo", json!(["quickrom", [closed]]));
     assert_eq!(info, json!({ "info": { "size": 0 } }));
-    let bad = run("ctrmml.exportInfo", json!(["vgm", ["file:///bad.mml"]]));
+    let bad = run("ctrmml.exportInfo", json!(["vgm", [bad]]));
     assert_eq!(bad, json!({ "error": "bad note" }));
+    let gone = run("ctrmml.exportInfo", json!(["vgm", ["file:///gone.mml"]]));
+    assert_eq!(gone, json!({ "error": "failed to read mml text" }));
 
     let written = run("ctrmml.exportSongs", json!(["wav", [open, closed]]));
     let linked = run("ctrmml.exportSongs", json!(["quickrom", [closed], rom]));
@@ -612,6 +617,19 @@ fn chosen_songs_are_measured_and_exported() {
     for path in paths {
         assert_eq!(std::fs::read(path).expect("exported file"), b"data\n");
     }
+}
+
+#[test]
+fn linked_songs_are_measured_with_their_unsaved_text() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    std::fs::write(server.path("song.mml"), "A c\n").expect("write song");
+    let document = server.open("song.mml", "A c\n");
+    let args = json!(["quickrom", [document["uri"]]]);
+    let info = server.command("ctrmml.exportInfo", args.clone());
+    assert_eq!(info, json!({ "info": { "size": 0 } }));
+    server.change(&document, "A cde\n");
+    let info = server.command("ctrmml.exportInfo", args);
+    assert_eq!(info, json!({ "info": { "size": 5 } }));
 }
 
 #[test]

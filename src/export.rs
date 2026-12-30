@@ -93,16 +93,7 @@ impl Backend {
                     };
                     self.export_command(&args.songs[0], info).await?
                 }
-                ExportFormat::Linked(tool) => {
-                    let inputs = args.paths()?;
-                    let cmd_path = self.command_path().await?;
-                    let output = run_ctrmml_cmd(&cmd_path, tool.name(), None, |cmd| {
-                        cmd.arg("--info").args(&inputs);
-                    })
-                    .await?;
-                    expect_success(&output, tool.name())?;
-                    output
-                }
+                ExportFormat::Linked(tool) => self.link_info(tool, &args.paths()?).await?,
             };
             info_of(&output)
         };
@@ -143,20 +134,17 @@ impl Backend {
         Ok(out_path)
     }
 
-    /// Run `ctrmml-cmd export` on the text of an open document, or on a file.
+    /// Run `ctrmml-cmd export` on the text of a document.
     async fn export_command(
         &self,
         uri: &str,
         options: impl FnOnce(&mut Command),
     ) -> Result<Output, String> {
         let path = uri_to_path(uri).ok_or("invalid file uri")?;
-        let text = self.open_text(uri).await;
+        let text = self.require_text(uri).await?;
         let cmd_path = self.command_path().await?;
-        let output = run_ctrmml_cmd(&cmd_path, "export", text.as_deref(), |cmd| {
-            if text.is_some() {
-                cmd.args(["--stdin", "--path"]);
-            }
-            cmd.arg(&path);
+        let output = run_ctrmml_cmd(&cmd_path, "export", Some(&text), |cmd| {
+            cmd.args(["--stdin", "--path"]).arg(&path);
             options(cmd);
         })
         .await?;

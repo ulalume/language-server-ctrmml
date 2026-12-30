@@ -62,6 +62,6 @@ Checks, playback, exports, linking, track data and the tick at the cursor come f
 | `ctrmml.exportSongs` | `[format, [uri, ...], output uri]` | `{"outputs": [path, ...]}` or `{"error": text}` |
 | `ctrmml.setMutes` | `[[chip, mask], ...]` | `null`. Sets the mute masks of chips, as `ctrmml-cmd play` takes them, for the playing song and later ones |
 
-The formats are `vgm`, `wav`, `quickrom` and `mdslink`. `vgm` and `wav` export every song to a file next to it, and `ctrmml.exportInfo` tells of the VGM file of the first song. `quickrom` and `mdslink` link the songs as they are saved: `quickrom` to the output file, `mdslink` to files in the output folder.
+The formats are `vgm`, `wav`, `quickrom` and `mdslink`. `vgm` and `wav` export every song to a file next to it, and `ctrmml.exportInfo` tells of the VGM file of the first song. `quickrom` and `mdslink` link the songs as they are saved: `quickrom` to the output file, `mdslink` to files in the output folder. `ctrmml.exportInfo` takes their unsaved text.
 
 With `playback_notifications` the server sends `ctrmml/playback`: `{"uri", "ticks"}` for each new tick of a played song, not of a patch preview. `ticks` is `null` once the song stops.
