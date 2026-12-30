@@ -39,6 +39,9 @@ pub(crate) const CMD_PATCH_FORMATS: &str = "ctrmml.patchFormats";
 pub(crate) const CMD_TRACKS: &str = "ctrmml.tracks";
 pub(crate) const CMD_CURSOR_TICK: &str = "ctrmml.cursorTick";
 pub(crate) const CMD_FM_PATCHES: &str = "ctrmml.fmPatches";
+pub(crate) const CMD_EXPORT_INFO: &str = "ctrmml.exportInfo";
+/// Exports songs and returns the files. Not advertised.
+pub(crate) const CMD_EXPORT_SONGS: &str = "ctrmml.exportSongs";
 /// Mutes channels of played songs. Not advertised.
 pub(crate) const CMD_SET_MUTES: &str = "ctrmml.setMutes";
 
@@ -117,6 +120,8 @@ impl Backend {
             CMD_TRACKS => return self.query_tracks(&args).await,
             CMD_CURSOR_TICK => return self.query_cursor_tick(&args).await,
             CMD_FM_PATCHES => return self.query_fm_patches(&args).await,
+            CMD_EXPORT_INFO => return Some(self.export_info(&args).await),
+            CMD_EXPORT_SONGS => return Some(self.export_songs(&args).await),
             CMD_SET_MUTES => {
                 self.set_mutes(args);
                 return None;
@@ -296,6 +301,8 @@ mod tests {
             CMD_TRACKS,
             CMD_CURSOR_TICK,
             CMD_FM_PATCHES,
+            CMD_EXPORT_INFO,
+            CMD_EXPORT_SONGS,
             CMD_SET_MUTES,
         ] {
             assert!(!vscode.iter().chain(&other).any(|command| command == hidden));

@@ -31,8 +31,10 @@ case "$1" in
       *bad*) echo '{"error":"bad note"}'; exit 1 ;;
     esac
     echo '{"ppqn":24,"tracks":[{"id":0,"length":'${#text}',"events":[]}]}' ;;
-  export) cat > /dev/null
-    for out; do :; done
+  export|quickrom) text="$(cat)"
+    case "$text$*" in *bad*) echo "bad note" >&2; exit 1 ;; esac
+    case "$*" in *--info*) echo "[1/1]"; echo '{"size":'${#text}'}'; exit ;; esac
+    if [ "$2" = --out ]; then out="$3"; else for out; do :; done; fi
     echo data > "$out" ;;
   play)
     case "$*" in *broken*) exec <&-; echo "audio output failed" >&2; exit 1 ;; esac
@@ -581,6 +583,35 @@ fn linking_asks_to_save_edited_songs() {
     server.command("ctrmml.quickromFile", json!([document["uri"]]));
     let message = server.wait(|message| message["method"] == "window/showMessage");
     assert_eq!(message["params"]["type"], 3, "{message}");
+}
+
+#[test]
+fn chosen_songs_are_measured_and_exported() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    let open = server.open("open.mml", "A cde\n")["uri"].clone();
+    std::fs::write(server.path("closed.mml"), "A c\n").expect("write song");
+    let closed = server.uri("closed.mml");
+    let rom = server.uri("game.bin");
+    let mut run = |command: &str, args: Value| server.command(command, args);
+
+    // The text of an open song is sent, a closed one is read by the command.
+    let info = run("ctrmml.exportInfo", json!(["vgm", [open]]));
+    assert_eq!(info, json!({ "info": { "size": 5 } }));
+    let info = run("ctrmml.exportInfo", json!(["quickrom", [closed]]));
+    assert_eq!(info, json!({ "info": { "size": 0 } }));
+    let bad = run("ctrmml.exportInfo", json!(["vgm", ["file:///bad.mml"]]));
+    assert_eq!(bad, json!({ "error": "bad note" }));
+
+    let written = run("ctrmml.exportSongs", json!(["wav", [open, closed]]));
+    let linked = run("ctrmml.exportSongs", json!(["quickrom", [closed], rom]));
+    let nowhere = run("ctrmml.exportSongs", json!(["quickrom", [closed]]));
+    assert_eq!(nowhere, json!({ "error": "no output to link to" }));
+    let paths = ["open.wav", "closed.wav", "game.bin"].map(|name| server.path(name));
+    assert_eq!(written, json!({ "outputs": paths[..2] }));
+    assert_eq!(linked, json!({ "outputs": paths[2..] }));
+    for path in paths {
+        assert_eq!(std::fs::read(path).expect("exported file"), b"data\n");
+    }
 }
 
 #[test]

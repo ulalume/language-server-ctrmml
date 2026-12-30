@@ -67,10 +67,25 @@ impl LinkTool {
 }
 
 #[derive(Debug)]
-struct LinkJob {
+pub(crate) struct LinkJob {
     inputs: Vec<PathBuf>,
-    outputs: Vec<PathBuf>,
+    pub(crate) outputs: Vec<PathBuf>,
     warning: Option<String>,
+}
+
+impl LinkJob {
+    /// Links `inputs` to a ROM at `output`, or to the files of mdslink in the
+    /// folder `output`.
+    pub(crate) fn to(tool: LinkTool, inputs: Vec<PathBuf>, output: &Path) -> Self {
+        Self {
+            inputs,
+            outputs: match tool {
+                LinkTool::Mdslink => tool.outputs(output, &LinkConfigOutput::default()),
+                LinkTool::Quickrom => vec![output.to_path_buf()],
+            },
+            warning: None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -101,6 +116,25 @@ impl Backend {
         let job = tokio::task::spawn_blocking(move || plan(tool, source, &path, &roots))
             .await
             .map_err(|e| format!("{name} failed: {e}"))??;
+        self.link(tool, &job).await?;
+
+        let written: Vec<String> = job
+            .outputs
+            .iter()
+            .map(|path| relative_path_display(path, &self.session().roots))
+            .collect();
+        let plural = if written.len() > 1 { "s" } else { "" };
+        let mut message = format!("{name} output{plural}: {}", written.join(", "));
+        if let Some(warning) = job.warning {
+            message.push_str(";\n\n**warning**: ");
+            message.push_str(&warning);
+        }
+        Ok(message)
+    }
+
+    /// Run `tool` on saved files.
+    pub(crate) async fn link(&self, tool: LinkTool, job: &LinkJob) -> Result<(), String> {
+        let name = tool.name();
         let unsaved = self.unsaved(&job.inputs).await;
         if !unsaved.is_empty() {
             return Err(format!(
@@ -121,20 +155,7 @@ impl Backend {
             cmd.args(&job.inputs);
         })
         .await?;
-        expect_success(&output, name)?;
-
-        let written: Vec<String> = job
-            .outputs
-            .iter()
-            .map(|path| relative_path_display(path, &self.session().roots))
-            .collect();
-        let plural = if written.len() > 1 { "s" } else { "" };
-        let mut message = format!("{name} output{plural}: {}", written.join(", "));
-        if let Some(warning) = job.warning {
-            message.push_str(";\n\n**warning**: ");
-            message.push_str(&warning);
-        }
-        Ok(message)
+        expect_success(&output, name)
     }
 
     /// The `inputs` open with edits that are not in their files.
@@ -176,15 +197,11 @@ fn plan(
     roots: &[PathBuf],
 ) -> Result<LinkJob, String> {
     if source == LinkSource::File {
-        let dir = path.parent().ok_or("invalid file path")?;
-        return Ok(LinkJob {
-            inputs: vec![path.to_path_buf()],
-            outputs: match tool {
-                LinkTool::Mdslink => tool.outputs(dir, &LinkConfigOutput::default()),
-                LinkTool::Quickrom => vec![path.with_extension("bin")],
-            },
-            warning: None,
-        });
+        let output = match tool {
+            LinkTool::Mdslink => path.parent().ok_or("invalid file path")?.to_path_buf(),
+            LinkTool::Quickrom => path.with_extension("bin"),
+        };
+        return Ok(LinkJob::to(tool, vec![path.to_path_buf()], &output));
     }
 
     let dir = if path.is_dir() {

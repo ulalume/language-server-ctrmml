@@ -48,9 +48,11 @@ pub(crate) async fn run_ctrmml_cmd(
     let mut cmd = Command::new(cmd_path);
     cmd.arg(subcommand);
     configure(&mut cmd);
-    if stdin_text.is_some() {
-        cmd.stdin(Stdio::piped());
-    }
+    // The server's own stdin carries its messages.
+    cmd.stdin(match stdin_text {
+        Some(_) => Stdio::piped(),
+        None => Stdio::null(),
+    });
     let failed = |e| format!("failed to run {CTRMML_CMD_NAME} {subcommand}: {e}");
     let mut child = cmd
         .stdout(Stdio::piped())

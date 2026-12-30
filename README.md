@@ -58,6 +58,10 @@ Checks, playback, exports, linking, track data and the tick at the cursor come f
 | `ctrmml.tracks` | `[uri]` | The JSON of `ctrmml-cmd tracks`; `null` if a newer request for the document comes first |
 | `ctrmml.cursorTick` | `[uri, line, character]` | `{"tick", "ppqn"}` at a position |
 | `ctrmml.fmPatches` | `[uri]` | `[{"name", "path", "mml"}]`: the patches that `@N fm` completes with; `name` may be `null` |
+| `ctrmml.exportInfo` | `[format, [uri, ...]]` | `{"info"}` with the JSON of `ctrmml-cmd --info`, or `{"error": text}` |
+| `ctrmml.exportSongs` | `[format, [uri, ...], output uri]` | `{"outputs": [path, ...]}` or `{"error": text}` |
 | `ctrmml.setMutes` | `[[chip, mask], ...]` | `null`. Sets the mute masks of chips, as `ctrmml-cmd play` takes them, for the playing song and later ones |
+
+The formats are `vgm`, `wav`, `quickrom` and `mdslink`. `vgm` and `wav` export every song to a file next to it, and `ctrmml.exportInfo` tells of the VGM file of the first song. `quickrom` and `mdslink` link the songs as they are saved: `quickrom` to the output file, `mdslink` to files in the output folder.
 
 With `playback_notifications` the server sends `ctrmml/playback`: `{"uri", "ticks"}` for each new tick of a played song, not of a patch preview. `ticks` is `null` once the song stops.
