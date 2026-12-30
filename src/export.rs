@@ -1,7 +1,7 @@
 //! `ctrmml-cmd export`, and the exports of several songs that a view of the
 //! client asks for.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use serde_json::{json, Value};
@@ -14,14 +14,14 @@ use crate::utils::uri_to_path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExportFormat {
-    /// `vgm` or `wav`: a file next to each song.
+    /// `vgm` or `wav`: a file of one song.
     Song(&'static str),
     /// The songs linked into one output.
     Linked(LinkTool),
 }
 
-/// `[format, [uri, ...], output uri]`. A linker needs the output to write to:
-/// a file for `quickrom`, a folder for `mdslink`.
+/// `[format, [uri, ...], output uri]`. An export needs the output to write to:
+/// a folder for `mdslink`, else a file.
 #[derive(Debug, PartialEq, Eq)]
 struct ExportArgs {
     format: ExportFormat,
@@ -104,16 +104,16 @@ impl Backend {
     pub(crate) async fn export_songs(&self, args: &[Value]) -> Value {
         let run = async {
             let args = ExportArgs::parse(args)?;
+            let output = args.output.as_deref().ok_or("no output to write to")?;
             match args.format {
                 ExportFormat::Song(format) => {
-                    let mut outputs = Vec::new();
-                    for uri in &args.songs {
-                        outputs.push(self.run_export(uri, format).await?);
-                    }
-                    Ok(json!(outputs))
+                    let [song] = args.songs.as_slice() else {
+                        return Err("more than one song for a file".to_string());
+                    };
+                    self.export_to(song, format, output).await?;
+                    Ok(json!([output]))
                 }
                 ExportFormat::Linked(tool) => {
-                    let output = args.output.as_deref().ok_or("no output to link to")?;
                     let job = LinkJob::to(tool, args.paths()?, output);
                     self.link(tool, &job).await?;
                     Ok(json!(job.outputs))
@@ -127,11 +127,16 @@ impl Backend {
     pub(crate) async fn run_export(&self, uri: &str, format: &str) -> Result<PathBuf, String> {
         let path = uri_to_path(uri).ok_or("invalid file uri")?;
         let out_path = path.with_extension(format);
+        self.export_to(uri, format, &out_path).await?;
+        Ok(out_path)
+    }
+
+    async fn export_to(&self, uri: &str, format: &str, output: &Path) -> Result<(), String> {
         self.export_command(uri, |cmd| {
-            cmd.arg(format!("--{format}")).arg("--out").arg(&out_path);
+            cmd.arg(format!("--{format}")).arg("--out").arg(output);
         })
         .await?;
-        Ok(out_path)
+        Ok(())
     }
 
     /// Run `ctrmml-cmd export` on the text of a document.

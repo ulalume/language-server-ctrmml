@@ -593,7 +593,7 @@ fn chosen_songs_are_measured_and_exported() {
     std::fs::write(server.path("closed.mml"), "A c\n").expect("write song");
     std::fs::write(server.path("bad.mml"), "A c\n").expect("write song");
     let [closed, bad] = ["closed.mml", "bad.mml"].map(|name| server.uri(name));
-    let rom = server.uri("game.bin");
+    let [rom, wav] = ["game.bin", "take%201.wav"].map(|name| server.uri(name));
     let mut run = |command: &str, args: Value| server.command(command, args);
 
     let info = run("ctrmml.exportInfo", json!(["vgm", [open]]));
@@ -607,13 +607,15 @@ fn chosen_songs_are_measured_and_exported() {
     let gone = run("ctrmml.exportInfo", json!(["vgm", ["file:///gone.mml"]]));
     assert_eq!(gone, json!({ "error": "failed to read mml text" }));
 
-    let written = run("ctrmml.exportSongs", json!(["wav", [open, closed]]));
+    let written = run("ctrmml.exportSongs", json!(["wav", [closed], wav]));
     let linked = run("ctrmml.exportSongs", json!(["quickrom", [closed], rom]));
     let nowhere = run("ctrmml.exportSongs", json!(["quickrom", [closed]]));
-    assert_eq!(nowhere, json!({ "error": "no output to link to" }));
-    let paths = ["open.wav", "closed.wav", "game.bin"].map(|name| server.path(name));
-    assert_eq!(written, json!({ "outputs": paths[..2] }));
-    assert_eq!(linked, json!({ "outputs": paths[2..] }));
+    assert_eq!(nowhere, json!({ "error": "no output to write to" }));
+    let several = run("ctrmml.exportSongs", json!(["wav", [open, closed], wav]));
+    assert_eq!(several, json!({ "error": "more than one song for a file" }));
+    let paths = ["take 1.wav", "game.bin"].map(|name| server.path(name));
+    assert_eq!(written, json!({ "outputs": paths[..1] }));
+    assert_eq!(linked, json!({ "outputs": paths[1..] }));
     for path in paths {
         assert_eq!(std::fs::read(path).expect("exported file"), b"data\n");
     }
