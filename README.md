@@ -24,6 +24,7 @@ cargo run
 | --- | --- | --- |
 | `code_lens_icons` | `"codicon"` \| `"text"` | Icon syntax in lens titles |
 | `code_lens_file_actions` | bool | Load and Save lenses |
+| `code_lens_edit` | bool | Edit (`mml.editInstrument`) and Preview lenses instead of all others |
 | `command_code_actions` | bool | Play, stop, export, quickrom and mdslink as code actions |
 | `client_commands` | string[] | Commands the client registers itself; not advertised |
 | `playback_notifications` | bool | `ctrmml/playback` notifications |

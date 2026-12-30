@@ -99,6 +99,7 @@ pub(crate) fn initialization(options: Option<&Value>, client_name: Option<&str>)
             options,
             "code_lens_file_actions",
         );
+        set(&mut lens.edit, options, "code_lens_edit");
         set(
             &mut client.command_code_actions,
             options,
@@ -223,6 +224,7 @@ mod tests {
             Some(&json!({
                 "code_lens_icons": "codicon",
                 "codeLensFileActions": true,
+                "codeLensEdit": true,
                 "command_code_actions": false,
                 "client_commands": ["mml.previewPatch"],
                 "playbackNotifications": true,
@@ -230,7 +232,13 @@ mod tests {
             })),
             Some("Zed"),
         );
-        assert_eq!(init.client.code_lens, CodeLensConfig::default());
+        assert_eq!(
+            init.client.code_lens,
+            CodeLensConfig {
+                edit: true,
+                ..CodeLensConfig::default()
+            }
+        );
         assert!(!init.client.command_code_actions);
         assert_eq!(init.client.client_commands, ["mml.previewPatch"]);
         assert!(init.client.playback_notifications);
