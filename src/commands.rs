@@ -39,6 +39,8 @@ pub(crate) const CMD_PATCH_FORMATS: &str = "ctrmml.patchFormats";
 pub(crate) const CMD_TRACKS: &str = "ctrmml.tracks";
 pub(crate) const CMD_CURSOR_TICK: &str = "ctrmml.cursorTick";
 pub(crate) const CMD_FM_PATCHES: &str = "ctrmml.fmPatches";
+/// Mutes channels of played songs. Not advertised.
+pub(crate) const CMD_SET_MUTES: &str = "ctrmml.setMutes";
 
 const ADVERTISED: [&str; 14] = [
     CMD_PLAY,
@@ -107,14 +109,18 @@ fn link_command(command: &str) -> Option<(LinkTool, Option<LinkSource>)> {
 }
 
 impl Backend {
-    /// Run a command. The ones that return data tell the user nothing; the
-    /// others tell what they did.
+    /// Run a command. The unadvertised ones for the views of a client tell
+    /// the user nothing; the others tell what they did.
     pub(crate) async fn execute(&self, command: String, args: Vec<Value>) -> Option<Value> {
         match command.as_str() {
             CMD_PATCH_FORMATS => return Some(json!(ym2612_format::formats())),
             CMD_TRACKS => return self.query_tracks(&args).await,
             CMD_CURSOR_TICK => return self.query_cursor_tick(&args).await,
             CMD_FM_PATCHES => return self.query_fm_patches(&args).await,
+            CMD_SET_MUTES => {
+                self.set_mutes(args);
+                return None;
+            }
             _ => {}
         }
         let asks_user = matches!(link_command(&command), Some((_, None)));
@@ -290,6 +296,7 @@ mod tests {
             CMD_TRACKS,
             CMD_CURSOR_TICK,
             CMD_FM_PATCHES,
+            CMD_SET_MUTES,
         ] {
             assert!(!vscode.iter().chain(&other).any(|command| command == hidden));
         }

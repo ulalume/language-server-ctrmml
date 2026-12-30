@@ -56,3 +56,4 @@ Checks, playback, exports, linking, track data and the tick at the cursor come f
 | `ctrmml.tracks` | `[uri]` | The JSON of `ctrmml-cmd tracks`; `null` if a newer request for the document comes first |
 | `ctrmml.cursorTick` | `[uri, line, character]` | `{"tick", "ppqn"}` at a position |
 | `ctrmml.fmPatches` | `[uri]` | `[{"name", "path", "mml"}]`: the patches that `@N fm` completes with; `name` may be `null` |
+| `ctrmml.setMutes` | `[[chip, mask], ...]` | `null`. Sets the mute masks of chips, as `ctrmml-cmd play` takes them, for the playing song and later ones |

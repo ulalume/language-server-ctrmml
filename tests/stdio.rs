@@ -284,6 +284,60 @@ fn playback_marks_the_document_until_stopped() {
 }
 
 #[test]
+fn mutes_reach_the_playing_song_and_later_ones() {
+    let (mut server, _) = Server::start("Zed", json!({}));
+    let document = server.open("song.mml", "@1 fm\nA c\n");
+    let of_song = json!([document["uri"]]);
+    let mute = |server: &mut Server, masks: Value| {
+        assert_eq!(server.command("ctrmml.setMutes", masks), Value::Null);
+    };
+    // Each wait ends at the line before the first frame of the next step.
+    mute(&mut server, json!([[0, 0], [2, 0]]));
+    server.command("ctrmml.play", of_song.clone());
+    server.wait_log("stdin UPDATE 10");
+    mute(&mut server, json!([[2, 5]]));
+    server.wait_log("stdin MUTE 2 5");
+    for ignored in [json!([[2, 5]]), json!([[2, -1]]), json!([2, 1])] {
+        mute(&mut server, ignored);
+    }
+    server.change(&document, "@1 fm\nA cd\n");
+    server.wait_log("stdin UPDATE 11");
+
+    server.command("mml.previewPatch", json!([document["uri"], 0, "fm", "A"]));
+    server.wait_log("stdin @1 fm");
+    mute(&mut server, json!([[0, 8]]));
+    server.change(&document, "@1 fm\nA cde\n");
+    server.command("ctrmml.play", of_song.clone());
+    server.wait_log("stdin UPDATE 12");
+    mute(&mut server, json!([[0, 0], [2, 0]]));
+    server.wait_log("stdin MUTE 2 0");
+    server.change(&document, "@1 fm\nA cdef\n");
+    server.command("ctrmml.play", of_song);
+    server.wait_log("stdin UPDATE 13");
+
+    let log = std::fs::read_to_string(server.path("log")).expect("log");
+    let frames: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("stdin "))
+        .filter(|line| line.starts_with("UPDATE") || line.starts_with("MUTE"))
+        .collect();
+    assert_eq!(
+        frames,
+        [
+            "UPDATE 10",
+            "MUTE 2 5",
+            "UPDATE 11",
+            "MUTE 0 8",
+            "MUTE 2 5",
+            "UPDATE 12",
+            "MUTE 0 0",
+            "MUTE 2 0",
+            "UPDATE 13",
+        ]
+    );
+}
+
+#[test]
 fn a_failed_playback_reports_what_the_command_printed() {
     let (mut server, _) = Server::start("Zed", json!({}));
     // More than a pipe holds, so writing the song fails.

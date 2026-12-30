@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
 
 use ctrmml_lang_core::{utf16_character_to_byte_offset, PlaybackPosition};
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::watch;
@@ -24,6 +26,9 @@ pub(crate) struct Playback {
     /// text and its positions are not the document's.
     edits: Option<watch::Sender<String>>,
 }
+
+/// Masks of muted channels by chip ID. A chip without an entry has 0.
+pub(crate) type Mutes = BTreeMap<u32, u32>;
 
 /// A line `ctrmml-cmd play --follow` prints.
 #[derive(Deserialize)]
@@ -77,8 +82,9 @@ impl Backend {
         };
 
         let (edits, song) = watch::channel(text);
+        let mutes = self.mutes.subscribe();
         tokio::spawn(async move {
-            if let Err(err) = write_song(stdin, song, live).await {
+            if let Err(err) = write_song(stdin, song, mutes, live).await {
                 eprintln!("ctrmml-lsp: writing the song failed: {err}");
             }
         });
@@ -154,6 +160,13 @@ impl Backend {
         }
     }
 
+    /// `[[chip, mask], ...]`. The other chips keep their masks.
+    pub(crate) fn set_mutes(&self, args: Vec<Value>) {
+        if let Ok(masks) = serde_json::from_value::<Vec<(u32, u32)>>(Value::Array(args)) {
+            self.mutes.send_modify(|mutes| mutes.extend(masks));
+        }
+    }
+
     pub(crate) async fn stop_playback(&self) {
         self.playback_seq.fetch_add(1, Ordering::SeqCst);
         self.stop(&mut *self.playback.lock().await).await;
@@ -176,23 +189,46 @@ impl Backend {
 }
 
 /// Write the song to the child, and when `live` each newer text as another
-/// `UPDATE <bytes>` frame. Texts replaced before their turn are skipped.
+/// `UPDATE <bytes>` frame and the masks as they change. Texts replaced
+/// before their turn are skipped.
 async fn write_song(
     mut stdin: ChildStdin,
     mut song: watch::Receiver<String>,
+    mut mutes: watch::Receiver<Mutes>,
     live: bool,
 ) -> std::io::Result<()> {
+    if !live {
+        let text = song.borrow().clone();
+        return stdin.write_all(text.as_bytes()).await;
+    }
+    let mut sent = Mutes::new();
+    let mut edited = true;
     loop {
-        let text = song.borrow_and_update().clone();
-        if !live {
-            return stdin.write_all(text.as_bytes()).await;
+        let mut frames = mute_frames(&mutes.borrow_and_update(), &mut sent);
+        if edited {
+            let text = song.borrow_and_update();
+            frames += &format!("UPDATE {}\n{}\n", text.len(), *text);
         }
-        let frame = format!("UPDATE {}\n{text}\n", text.len());
-        stdin.write_all(frame.as_bytes()).await?;
-        if song.changed().await.is_err() {
+        stdin.write_all(frames.as_bytes()).await?;
+        let changed = tokio::select! {
+            changed = song.changed() => { edited = true; changed }
+            changed = mutes.changed() => { edited = false; changed }
+        };
+        if changed.is_err() {
             return Ok(());
         }
     }
+}
+
+/// `MUTE <chip> <mask>` frames for the masks that differ from the `sent` ones.
+fn mute_frames(mutes: &Mutes, sent: &mut Mutes) -> String {
+    let mut frames = String::new();
+    for (&chip, &mask) in mutes {
+        if sent.insert(chip, mask).unwrap_or(0) != mask {
+            frames += &format!("MUTE {chip} {mask}\n");
+        }
+    }
+    frames
 }
 
 /// Log the child's stderr, surfacing failed hot reloads that leave the
@@ -239,6 +275,17 @@ mod tests {
         assert_eq!(start_arg("; x\r\nA cdef\n", 1, 0), "2:1");
         // `あ` is one UTF-16 unit and three bytes.
         assert_eq!(start_arg("Aあ c\n", 0, 3), "1:6");
+    }
+
+    #[test]
+    fn mute_frames_are_the_masks_the_child_does_not_have() {
+        let mut sent = Mutes::new();
+        assert_eq!(mute_frames(&Mutes::from([(0, 0), (2, 0)]), &mut sent), "");
+        let mutes = Mutes::from([(0, 9), (2, 5)]);
+        assert_eq!(mute_frames(&mutes, &mut sent), "MUTE 0 9\nMUTE 2 5\n");
+        assert_eq!(mute_frames(&mutes, &mut sent), "");
+        let mutes = Mutes::from([(0, 9), (2, 0)]);
+        assert_eq!(mute_frames(&mutes, &mut sent), "MUTE 2 0\n");
     }
 
     #[test]
