@@ -12,7 +12,7 @@ use tokio::process::Command;
 const CTRMML_CMD_REPO: &str = "ulalume/ctrmml-cmd";
 pub(crate) const CTRMML_CMD_NAME: &str = "ctrmml-cmd";
 /// The ctrmml-cmd release downloaded when none is configured or on PATH.
-pub(crate) const CTRMML_CMD_VERSION: &str = "v0.0.74";
+pub(crate) const CTRMML_CMD_VERSION: &str = "v0.0.76";
 /// A download that makes no progress for this long fails.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -48,9 +48,11 @@ pub(crate) async fn run_ctrmml_cmd(
     let mut cmd = Command::new(cmd_path);
     cmd.arg(subcommand);
     configure(&mut cmd);
-    if stdin_text.is_some() {
-        cmd.stdin(Stdio::piped());
-    }
+    // The server's own stdin carries its messages.
+    cmd.stdin(match stdin_text {
+        Some(_) => Stdio::piped(),
+        None => Stdio::null(),
+    });
     let failed = |e| format!("failed to run {CTRMML_CMD_NAME} {subcommand}: {e}");
     let mut child = cmd
         .stdout(Stdio::piped())

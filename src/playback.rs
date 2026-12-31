@@ -1,13 +1,15 @@
+use std::collections::BTreeMap;
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
 
 use ctrmml_lang_core::{utf16_character_to_byte_offset, PlaybackPosition};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
-use tower_lsp::lsp_types::MessageType;
+use tower_lsp::lsp_types::{notification::Notification, MessageType};
 use tower_lsp::Client;
 
 use crate::backend::Backend;
@@ -19,18 +21,40 @@ use crate::utils::{line_at, uri_to_path};
 pub(crate) struct Playback {
     uri: String,
     child: Child,
+    /// Ends the follower, which then reports the end of the song.
+    stop: oneshot::Sender<()>,
     follower: JoinHandle<()>,
     /// Feeds edits of the document to the song. `None` for a preview: its
     /// text and its positions are not the document's.
     edits: Option<watch::Sender<String>>,
 }
 
+/// Masks of muted channels by chip ID. A chip without an entry has 0.
+pub(crate) type Mutes = BTreeMap<u32, u32>;
+
 /// A line `ctrmml-cmd play --follow` prints.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum PlaybackMessage {
-    Highlight { positions: Vec<PlaybackPosition> },
-    PlaybackError { message: String },
+    Highlight {
+        ticks: u32,
+        positions: Vec<PlaybackPosition>,
+    },
+    PlaybackError {
+        message: String,
+    },
+}
+
+/// Where a played song is. `ticks` is `None` once it stopped.
+#[derive(Serialize, Deserialize)]
+struct PlaybackTicks {
+    uri: String,
+    ticks: Option<u32>,
+}
+
+impl Notification for PlaybackTicks {
+    type Params = Self;
+    const METHOD: &'static str = "ctrmml/playback";
 }
 
 impl Backend {
@@ -77,18 +101,27 @@ impl Backend {
         };
 
         let (edits, song) = watch::channel(text);
+        let mutes = self.mutes.subscribe();
         tokio::spawn(async move {
-            if let Err(err) = write_song(stdin, song, live).await {
+            if let Err(err) = write_song(stdin, song, mutes, live).await {
                 eprintln!("ctrmml-lsp: writing the song failed: {err}");
             }
         });
         let backend = self.clone();
         let followed = uri.clone();
+        let (stop, stopped) = oneshot::channel();
         *slot = Some(Playback {
             uri,
             child,
+            stop,
             follower: tokio::spawn(async move {
-                backend.follow(&followed, live, stdout, stderr).await;
+                tokio::select! {
+                    _ = stopped => {}
+                    () = backend.follow(&followed, live, stdout, stderr) => {}
+                }
+                if live {
+                    backend.notify_ticks(&followed, None).await;
+                }
             }),
             edits: live.then_some(edits),
         });
@@ -104,7 +137,10 @@ impl Backend {
         let mut failed = false;
         while let Ok(Some(line)) = lines.next_line().await {
             match serde_json::from_str(&line) {
-                Ok(PlaybackMessage::Highlight { positions }) => {
+                Ok(PlaybackMessage::Highlight { ticks, positions }) => {
+                    if live {
+                        self.notify_ticks(uri, Some(ticks)).await;
+                    }
                     if live && last_positions.as_ref() != Some(&positions) {
                         let text = self.document_text(uri).await.unwrap_or_default();
                         let marks = playback_marks(&text, &positions);
@@ -135,6 +171,15 @@ impl Backend {
         }
     }
 
+    async fn notify_ticks(&self, uri: &str, ticks: Option<u32>) {
+        if self.session().init.client.playback_notifications {
+            let uri = uri.to_string();
+            self.client
+                .send_notification::<PlaybackTicks>(PlaybackTicks { uri, ticks })
+                .await;
+        }
+    }
+
     async fn show_failure(&self, uri: &str, live: bool, message: String) {
         if live {
             let error = document_error("ctrmml-playback", message);
@@ -154,6 +199,13 @@ impl Backend {
         }
     }
 
+    /// `[[chip, mask], ...]`. The other chips keep their masks.
+    pub(crate) fn set_mutes(&self, args: Vec<Value>) {
+        if let Ok(masks) = serde_json::from_value::<Vec<(u32, u32)>>(Value::Array(args)) {
+            self.mutes.send_modify(|mutes| mutes.extend(masks));
+        }
+    }
+
     pub(crate) async fn stop_playback(&self) {
         self.playback_seq.fetch_add(1, Ordering::SeqCst);
         self.stop(&mut *self.playback.lock().await).await;
@@ -164,7 +216,7 @@ impl Backend {
             return;
         };
         // Wait for the follower, so it cannot mark notes after the clear.
-        playback.follower.abort();
+        let _ = playback.stop.send(());
         let _ = playback.follower.await;
         let _ = playback.child.kill().await;
         if playback.edits.is_some() {
@@ -176,23 +228,46 @@ impl Backend {
 }
 
 /// Write the song to the child, and when `live` each newer text as another
-/// `UPDATE <bytes>` frame. Texts replaced before their turn are skipped.
+/// `UPDATE <bytes>` frame and the masks as they change. Texts replaced
+/// before their turn are skipped.
 async fn write_song(
     mut stdin: ChildStdin,
     mut song: watch::Receiver<String>,
+    mut mutes: watch::Receiver<Mutes>,
     live: bool,
 ) -> std::io::Result<()> {
+    if !live {
+        let text = song.borrow().clone();
+        return stdin.write_all(text.as_bytes()).await;
+    }
+    let mut sent = Mutes::new();
+    let mut edited = true;
     loop {
-        let text = song.borrow_and_update().clone();
-        if !live {
-            return stdin.write_all(text.as_bytes()).await;
+        let mut frames = mute_frames(&mutes.borrow_and_update(), &mut sent);
+        if edited {
+            let text = song.borrow_and_update();
+            frames += &format!("UPDATE {}\n{}\n", text.len(), *text);
         }
-        let frame = format!("UPDATE {}\n{text}\n", text.len());
-        stdin.write_all(frame.as_bytes()).await?;
-        if song.changed().await.is_err() {
+        stdin.write_all(frames.as_bytes()).await?;
+        let changed = tokio::select! {
+            changed = song.changed() => { edited = true; changed }
+            changed = mutes.changed() => { edited = false; changed }
+        };
+        if changed.is_err() {
             return Ok(());
         }
     }
+}
+
+/// `MUTE <chip> <mask>` frames for the masks that differ from the `sent` ones.
+fn mute_frames(mutes: &Mutes, sent: &mut Mutes) -> String {
+    let mut frames = String::new();
+    for (&chip, &mask) in mutes {
+        if sent.insert(chip, mask).unwrap_or(0) != mask {
+            frames += &format!("MUTE {chip} {mask}\n");
+        }
+    }
+    frames
 }
 
 /// Log the child's stderr, surfacing failed hot reloads that leave the
@@ -242,11 +317,22 @@ mod tests {
     }
 
     #[test]
+    fn mute_frames_are_the_masks_the_child_does_not_have() {
+        let mut sent = Mutes::new();
+        assert_eq!(mute_frames(&Mutes::from([(0, 0), (2, 0)]), &mut sent), "");
+        let mutes = Mutes::from([(0, 9), (2, 5)]);
+        assert_eq!(mute_frames(&mutes, &mut sent), "MUTE 0 9\nMUTE 2 5\n");
+        assert_eq!(mute_frames(&mutes, &mut sent), "");
+        let mutes = Mutes::from([(0, 9), (2, 0)]);
+        assert_eq!(mute_frames(&mutes, &mut sent), "MUTE 2 0\n");
+    }
+
+    #[test]
     fn reads_the_messages_of_the_child() {
         let highlight = r#"{"type":"highlight","ticks":24,"positions":[{"line":0,"col":2}]}"#;
         assert!(matches!(
             serde_json::from_str(highlight),
-            Ok(PlaybackMessage::Highlight { positions }) if positions.len() == 1
+            Ok(PlaybackMessage::Highlight { ticks: 24, positions }) if positions.len() == 1
         ));
         let error = r#"{"type":"playback_error","message":"PCM mixing is unsupported"}"#;
         assert!(matches!(

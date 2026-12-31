@@ -2,7 +2,9 @@
 //! directory, or the inputs listed in `mdslink.json` / `quickrom.json`.
 
 use std::borrow::Cow;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 use serde::Deserialize;
 
@@ -67,10 +69,25 @@ impl LinkTool {
 }
 
 #[derive(Debug)]
-struct LinkJob {
+pub(crate) struct LinkJob {
     inputs: Vec<PathBuf>,
-    outputs: Vec<PathBuf>,
+    pub(crate) outputs: Vec<PathBuf>,
     warning: Option<String>,
+}
+
+impl LinkJob {
+    /// Links `inputs` to a ROM at `output`, or to the files of mdslink in the
+    /// folder `output`.
+    pub(crate) fn to(tool: LinkTool, inputs: Vec<PathBuf>, output: &Path) -> Self {
+        Self {
+            inputs,
+            outputs: match tool {
+                LinkTool::Mdslink => tool.outputs(output, &LinkConfigOutput::default()),
+                LinkTool::Quickrom => vec![output.to_path_buf()],
+            },
+            warning: None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -101,27 +118,7 @@ impl Backend {
         let job = tokio::task::spawn_blocking(move || plan(tool, source, &path, &roots))
             .await
             .map_err(|e| format!("{name} failed: {e}"))??;
-        let unsaved = self.unsaved(&job.inputs).await;
-        if !unsaved.is_empty() {
-            return Err(format!(
-                "{name} reads saved files; save first: {}",
-                unsaved.join(", ")
-            ));
-        }
-
-        let cmd_path = self.command_path().await?;
-        let output = run_ctrmml_cmd(&cmd_path, name, None, |cmd| {
-            match job.outputs.as_slice() {
-                [seq, pcm, asm, c] => cmd
-                    .args([Path::new("--output"), seq, pcm])
-                    .args([Path::new("--asm-header"), asm])
-                    .args([Path::new("--c-header"), c]),
-                outputs => cmd.arg("--out").args(outputs),
-            };
-            cmd.args(&job.inputs);
-        })
-        .await?;
-        expect_success(&output, name)?;
+        self.link(tool, &job).await?;
 
         let written: Vec<String> = job
             .outputs
@@ -137,19 +134,79 @@ impl Backend {
         Ok(message)
     }
 
-    /// The `inputs` open with edits that are not in their files.
-    async fn unsaved(&self, inputs: &[PathBuf]) -> Vec<String> {
-        let inputs: Vec<PathBuf> = inputs.iter().map(|input| canonical(input)).collect();
+    /// Run `tool` on saved files.
+    pub(crate) async fn link(&self, tool: LinkTool, job: &LinkJob) -> Result<(), String> {
+        let name = tool.name();
+        let unsaved = self.unsaved(&job.inputs).await;
+        if !unsaved.is_empty() {
+            let mut names: Vec<String> = unsaved
+                .iter()
+                .map(|(path, _)| relative_path_display(path, &self.session().roots))
+                .collect();
+            names.sort();
+            return Err(format!(
+                "{name} reads saved files; save first: {}",
+                names.join(", ")
+            ));
+        }
+
+        let cmd_path = self.command_path().await?;
+        let output = run_ctrmml_cmd(&cmd_path, name, None, |cmd| {
+            match job.outputs.as_slice() {
+                [seq, pcm, asm, c] => cmd
+                    .args([Path::new("--output"), seq, pcm])
+                    .args([Path::new("--asm-header"), asm])
+                    .args([Path::new("--c-header"), c]),
+                outputs => cmd.arg("--out").args(outputs),
+            };
+            cmd.args(&job.inputs);
+        })
+        .await?;
+        expect_success(&output, name)
+    }
+
+    /// What `tool` tells with `--info` of `inputs`, with their unsaved texts.
+    pub(crate) async fn link_info(
+        &self,
+        tool: LinkTool,
+        inputs: &[PathBuf],
+    ) -> Result<Output, String> {
+        let failed = |e| format!("failed to write an unsaved song: {e}");
+        let mut texts = Vec::new();
+        for (path, text) in self.unsaved(inputs).await {
+            let mut file = tempfile::NamedTempFile::new().map_err(failed)?;
+            file.write_all(text.as_bytes()).map_err(failed)?;
+            texts.push((path, file));
+        }
+        let cmd_path = self.command_path().await?;
+        let output = run_ctrmml_cmd(&cmd_path, tool.name(), None, |cmd| {
+            cmd.arg("--info");
+            for (path, file) in &texts {
+                cmd.arg("--text").arg(path).arg(file.path());
+            }
+            cmd.args(inputs);
+        })
+        .await?;
+        expect_success(&output, tool.name())?;
+        Ok(output)
+    }
+
+    /// The `inputs` open with edits that are not in their files, and their
+    /// texts.
+    async fn unsaved(&self, inputs: &[PathBuf]) -> Vec<(PathBuf, String)> {
         let mut unsaved = Vec::new();
         for (uri, document) in self.docs.read().await.iter() {
             let Some(path) = uri_to_path(uri) else {
                 continue;
             };
-            if inputs.contains(&canonical(&path)) && !is_saved(&path, document) {
-                unsaved.push(relative_path_display(&path, &self.session().roots));
+            let path = canonical(&path);
+            let Some(input) = inputs.iter().find(|input| canonical(input) == path) else {
+                continue;
+            };
+            if !is_saved(&path, document) {
+                unsaved.push((input.clone(), document.text.clone()));
             }
         }
-        unsaved.sort();
         unsaved
     }
 }
@@ -176,15 +233,11 @@ fn plan(
     roots: &[PathBuf],
 ) -> Result<LinkJob, String> {
     if source == LinkSource::File {
-        let dir = path.parent().ok_or("invalid file path")?;
-        return Ok(LinkJob {
-            inputs: vec![path.to_path_buf()],
-            outputs: match tool {
-                LinkTool::Mdslink => tool.outputs(dir, &LinkConfigOutput::default()),
-                LinkTool::Quickrom => vec![path.with_extension("bin")],
-            },
-            warning: None,
-        });
+        let output = match tool {
+            LinkTool::Mdslink => path.parent().ok_or("invalid file path")?.to_path_buf(),
+            LinkTool::Quickrom => path.with_extension("bin"),
+        };
+        return Ok(LinkJob::to(tool, vec![path.to_path_buf()], &output));
     }
 
     let dir = if path.is_dir() {

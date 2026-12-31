@@ -168,8 +168,9 @@ impl LanguageServer for Backend {
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         let uri = params.text_document.uri.to_string();
         if let Some(change) = params.content_changes.into_iter().last() {
+            // Before waiting for the playback, as requests read the open text.
+            self.set_open_text(&uri, change.text.clone(), true).await;
             self.push_playback_update(&uri, &change.text).await;
-            self.set_open_text(&uri, change.text, true).await;
         }
         self.schedule_check(uri, CHECK_DEBOUNCE);
     }

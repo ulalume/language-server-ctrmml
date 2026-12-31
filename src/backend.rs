@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde_json::Value;
-use tokio::sync::{Mutex, OnceCell, RwLock};
+use tokio::sync::{oneshot, watch, Mutex, OnceCell, RwLock};
 use tokio::task::AbortHandle;
 use tower_lsp::{lsp_types::Url, Client};
 
@@ -13,7 +13,7 @@ use crate::config::{Initialization, Settings};
 use crate::ctrmml_cmd::resolve_command_path;
 use crate::diagnostics::Diagnostics;
 use crate::fm_completion::FmPatchCache;
-use crate::playback::Playback;
+use crate::playback::{Mutes, Playback};
 use crate::utils::{is_mml_uri, read_file_text};
 use crate::workspace_files::WorkspaceFiles;
 
@@ -58,9 +58,13 @@ pub(crate) struct Backend {
     pub(crate) checks: Arc<std::sync::Mutex<HashMap<String, AbortHandle>>>,
     /// Why the last check could not run.
     pub(crate) check_failure: Arc<Mutex<Option<String>>>,
+    /// Ends the latest `ctrmml.tracks` of each document when dropped.
+    pub(crate) track_queries: Arc<std::sync::Mutex<HashMap<Url, oneshot::Sender<()>>>>,
     pub(crate) playback: Arc<Mutex<Option<Playback>>>,
     /// Counts requests to play or stop, so only the last one takes effect.
     pub(crate) playback_seq: Arc<AtomicU64>,
+    /// For the song that plays and later ones.
+    pub(crate) mutes: Arc<watch::Sender<Mutes>>,
     pub(crate) last_doc: Arc<RwLock<Option<String>>>,
 }
 
@@ -78,8 +82,10 @@ impl Backend {
             fm_patches: Arc::default(),
             checks: Arc::default(),
             check_failure: Arc::default(),
+            track_queries: Arc::default(),
             playback: Arc::default(),
             playback_seq: Arc::default(),
+            mutes: Arc::default(),
             last_doc: Arc::default(),
         }
     }

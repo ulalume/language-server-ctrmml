@@ -35,6 +35,15 @@ pub(crate) const CMD_LOAD_PATCH: &str = "mml.loadPatch";
 /// Returns the `ym2612_format` descriptors for a client's save dialog. Not
 /// advertised.
 pub(crate) const CMD_PATCH_FORMATS: &str = "ctrmml.patchFormats";
+/// Return data for the views of a client. Not advertised.
+pub(crate) const CMD_TRACKS: &str = "ctrmml.tracks";
+pub(crate) const CMD_CURSOR_TICK: &str = "ctrmml.cursorTick";
+pub(crate) const CMD_FM_PATCHES: &str = "ctrmml.fmPatches";
+pub(crate) const CMD_EXPORT_INFO: &str = "ctrmml.exportInfo";
+/// Exports songs and returns the files. Not advertised.
+pub(crate) const CMD_EXPORT_SONGS: &str = "ctrmml.exportSongs";
+/// Mutes channels of played songs. Not advertised.
+pub(crate) const CMD_SET_MUTES: &str = "ctrmml.setMutes";
 
 const ADVERTISED: [&str; 14] = [
     CMD_PLAY,
@@ -103,11 +112,21 @@ fn link_command(command: &str) -> Option<(LinkTool, Option<LinkSource>)> {
 }
 
 impl Backend {
-    /// Run a command and tell the user what it did. Only
-    /// `ctrmml.patchFormats` has a result.
+    /// Run a command. The unadvertised ones for the views of a client tell
+    /// the user nothing; the others tell what they did.
     pub(crate) async fn execute(&self, command: String, args: Vec<Value>) -> Option<Value> {
-        if command == CMD_PATCH_FORMATS {
-            return Some(json!(ym2612_format::formats()));
+        match command.as_str() {
+            CMD_PATCH_FORMATS => return Some(json!(ym2612_format::formats())),
+            CMD_TRACKS => return self.query_tracks(&args).await,
+            CMD_CURSOR_TICK => return self.query_cursor_tick(&args).await,
+            CMD_FM_PATCHES => return self.query_fm_patches(&args).await,
+            CMD_EXPORT_INFO => return Some(self.export_info(&args).await),
+            CMD_EXPORT_SONGS => return Some(self.export_songs(&args).await),
+            CMD_SET_MUTES => {
+                self.set_mutes(args);
+                return None;
+            }
+            _ => {}
         }
         let asks_user = matches!(link_command(&command), Some((_, None)));
         let this = self.clone();
@@ -276,7 +295,16 @@ mod tests {
 
         let other = command_ids(&client("Zed", json!({})));
         assert!(other.iter().any(|command| command == CMD_PREVIEW_PATCH));
-        for hidden in [CMD_SAVE_PATCH, CMD_PATCH_FORMATS] {
+        for hidden in [
+            CMD_SAVE_PATCH,
+            CMD_PATCH_FORMATS,
+            CMD_TRACKS,
+            CMD_CURSOR_TICK,
+            CMD_FM_PATCHES,
+            CMD_EXPORT_INFO,
+            CMD_EXPORT_SONGS,
+            CMD_SET_MUTES,
+        ] {
             assert!(!vscode.iter().chain(&other).any(|command| command == hidden));
         }
 
